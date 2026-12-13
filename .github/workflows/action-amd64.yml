@@ -28,6 +28,7 @@ jobs:
             docker compose logs
             sleep 10
             echo 'quit' | curl -s -o /dev/null telnet://localhost:3306
+            docker compose -f docker-compose-workflow.yml exec -T ${{ env.PJ_REPO }} bash -c "cd ${{ env.PJ_REPO }} && mv /tmp/share/public_key.pem ./"
             docker compose -f docker-compose-workflow.yml exec -T ${{ env.PJ_REPO }} bash -c "cd ${{ env.PJ_REPO }} && source /root/.local/bin/env && uv run pytest -v"
       - name: Docker meta
         id: docker_meta
