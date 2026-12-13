@@ -1,0 +1,16 @@
+[project]
+name = "toposoid-mcp-web"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "anyio>=4.15.1",
+    "fastmcp>=4.1.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "toposoid-python-lib",
+]
+
+[tool.uv.sources]
+toposoid-python-lib = { git = "https://github.com/toposoid/toposoid-python-lib.git", rev = "feature" }
