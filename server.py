@@ -23,6 +23,7 @@ from model import (
 )
 
 READ_TIMEOUT = 30.0
+timeout = httpx.Timeout(5.0, read=READ_TIMEOUT)
 mcp = FastMCP("Toposoid-MCP")
 mcp_app = mcp.http_app()
 
@@ -139,7 +140,7 @@ async def upload(file_name:str, file_bytes:bytes, featureType:int, transversalSt
 def _call_sync_registerDocument(document:Document, transversalState:str) -> dict:
     headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
     host = f"{os.environ['TOPOSOID_CONTENTS_ADMIN_WEB_HOST']}:{os.environ['TOPOSOID_CONTENTS_ADMIN_WEB_PORT']}"
-    with httpx.Client() as client:
+    with httpx.Client(timeout=timeout) as client:
         register_response = client.post(
             f"http://{host}/registerDocument",
             json=document.model_dump(),  # Pydanticモデルはdict化して渡す
@@ -231,7 +232,7 @@ def _call_sync_document_registration_progress_sub(url: str, document_id: str, tr
     else:
         raise Exception(f"Unsupported URL: {url}")
         
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         register_response = client.post(
             url,
             json=parameterObj.model_dump(),
@@ -274,7 +275,7 @@ def _call_sync_searchSentence(
     headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
     host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
     url = f"http://{host}/searchSentence"
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         search_response = client.post(
             url,
             json=inputSentenceForSearch.model_dump(),
@@ -333,7 +334,7 @@ def _call_sync_searchImage(
     headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
     host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
     url = f"http://{host}/searchImage"
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         search_response = client.post(
             url,
             json=inputImageForSearch.model_dump(),
@@ -396,7 +397,7 @@ def _call_sync_searchTable(
     headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
     host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
     url = f"http://{host}/searchTable"
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         search_response = client.post(
             url,
             json=inputTableForSearch.model_dump(),
@@ -468,7 +469,7 @@ def _call_sync_split_sentence(sentence:str, transversalState:str) -> List[str]:
     #host = "toposoid-sentence-parser-japanese-web:9001" if detected_language.lang == "ja_JP" else "toposoid-sentence-parser-english-web:9007"
     host = f"{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_HOST']}:{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_PORT']}"
     url = f"http://{host}/split"
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         split_response = client.post(
             url,
             json=single_sentence.model_dump(),
@@ -671,7 +672,7 @@ async def exec_deduction(
         host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
         headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
         url = f"http://{host}/analyzeKnowledgeTree"
-        with httpx.Client() as client:        
+        with httpx.Client(timeout=timeout) as client:        
             deduction_response = client.post(
                 url,
                 json=targetProblem.model_dump(),
@@ -792,7 +793,7 @@ def get_evidence_sentences_and_neighborhood(
     headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
     url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
     json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
-    with httpx.Client() as client:        
+    with httpx.Client(timeout=timeout) as client:        
         response = client.post(
             url,
             json=json_dict,
@@ -868,7 +869,7 @@ async def exec_deduction(
         host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
         headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
         url = f"http://{host}/analyzeKnowledgeTree"
-        with httpx.Client() as client:        
+        with httpx.Client(timeout=timeout) as client:        
             deduction_response = client.post(
                 url,
                 json=targetProblem.model_dump(),
