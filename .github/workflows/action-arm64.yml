@@ -38,7 +38,7 @@ jobs:
             sed -i s/__##YOUR_ADOBE_PDF_SERVICES_CLIENT_ID##__/${{ secrets.ADOBE_PDF_SERVICES_CLIENT_ID }}/g docker-compose-workflow.yml
             sed -i s/__##YOUR_ADOBE_PDF_SERVICES_CLIENT_SECRET##__/${{ secrets.ADOBE_PDF_SERVICES_CLIENT_SECRET }}/g docker-compose-workflow.yml
             docker compose -f docker-compose-workflow.yml up -d
-            docker compose logs
+            docker compose -f docker-compose-workflow.yml logs
             sleep 20
             echo "check1"
             echo 'quit' | curl -s -o /dev/null telnet://localhost:3306
