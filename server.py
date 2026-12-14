@@ -22,7 +22,7 @@ from model import (
     PrepairingKnowledgeTreeMCP,
 )
 
-READ_TIMEOUT = 30.0
+READ_TIMEOUT = 60.0
 timeout = httpx.Timeout(5.0, read=READ_TIMEOUT)
 mcp = FastMCP("Toposoid-MCP")
 mcp_app = mcp.http_app()

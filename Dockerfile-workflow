@@ -14,6 +14,7 @@ RUN apt-get update && apt-get upgrade -y \
 && source ${HOME}/.local/bin/env \
 && git clone https://github.com/toposoid/toposoid-mcp-web.git \
 && cd toposoid-mcp-web \
+&& git pull \
 && git fetch origin ${TARGET_BRANCH} \
 && git checkout ${TARGET_BRANCH} \
 && sed s/__##GIT_BRANCH##__/${TARGET_BRANCH}/g pyproject.toml.template > pyproject.toml \
