@@ -18,8 +18,14 @@ services:
       - TOPOSOID_IN_MEMORY_DB_WEB_HOST=data-accessor-redis-web 
       - TOPOSOID_IN_MEMORY_DB_WEB_PORT=9015 
     depends_on:
+      - toposoid-easy-search-web
+      - toposoid-component-dispatcher-web
+      - toposoid-knowledge-register-web
+      - toposoid-contents-admin-web
       - toposoid-file-upload-facade-web
       - data-accessor-redis-web
+      - data-accessor-neo4j-web
+      - data-accessor-mysql-web
     volumes:
       - keyshare:/tmp/share    
 

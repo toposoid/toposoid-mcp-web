@@ -39,6 +39,7 @@ jobs:
             docker compose logs
             sleep 10
             echo 'quit' | curl -s -o /dev/null telnet://localhost:3306
+            curl --retry 15 --retry-delay 5 --retry-all-errors -X POST http://localhost:7474
             for i in {1..10}; do echo "PING" | nc -w 5 localhost 3310 | grep -q "PONG" && { echo "OK!"; break; } || { echo "NG ($i/10) RETRY..."; sleep 2; [ $i -eq 10 ] && exit 1; }; done 
             docker compose -f docker-compose-workflow.yml exec -T ${{ env.PJ_REPO }} bash -c "cd ${{ env.PJ_REPO }} && mv /tmp/share/public_key.pem ./"
             docker compose -f docker-compose-workflow.yml exec -T ${{ env.PJ_REPO }} bash -c "cd ${{ env.PJ_REPO }} && source /root/.local/bin/env && uv run pytest -v"
