@@ -31,10 +31,11 @@ class ApiTokenMiddleware:
             for key, value in scope.get("headers", [])
         }
 
-        header_value = headers.get(
-            "x-toposoid-transversal-state"
+        header_value = (
+            headers.get("x_toposoid_transversal_state")
+            or headers.get("x-toposoid-transversal-state")
         )
-
+        
         if not header_value:
             await self._send_error(
                 send,

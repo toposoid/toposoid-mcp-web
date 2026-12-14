@@ -11,9 +11,8 @@ import pytest
 import middleware as middleware_module
 from middleware import ApiTokenMiddleware
 
-
 VALID_HEADER = {
-    "X-TOPOSOID-TRANSVERSAL-STATE": (
+    "X_TOPOSOID_TRANSVERSAL_STATE": (
         '{"userId":"ossuser","username":"guest",'
         '"roleId":0,"csrfToken":"hogehoge"}'
     )
