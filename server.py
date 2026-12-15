@@ -33,11 +33,8 @@ mcp_app = mcp.http_app()
 
 # FastMCPのASGIアプリを認証ミドルウェアで包む
 app = ApiTokenMiddleware(mcp_app)
-# --- 2. サーバーの状態管理 ---
-# 実際の商用環境では Redis や データベース を使用しますが、
-# ここでは簡易的にメモリ上の辞書で作成中のTreeを保持します。
-#TREE_CACHE: Dict[str, KnowledgeTree] = {}
 
+'''
 @mcp.tool()
 async def upload_document(    
     file_name: str,
@@ -243,7 +240,59 @@ def _call_sync_document_registration_progress_sub(url: str, document_id: str, tr
             headers=headers
         )            
         return register_response
+'''
 
+
+async def upload(file_name:str, file_bytes:bytes, featureType:int, transversalState:str):
+
+    # 1. 既存のPydanticモデルを組み立てる
+    upload_context = UploadContentContext(featureType=featureType, url="")
+    
+    # 2. ヘッダー情報の取得（元コードのタプルバグを修正: 末尾のカンマを除去）
+    headers = {"X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    
+    # 3. 内部で自社REST APIを叩く
+    content_type = None
+    match featureType:
+        case FeatureType.DOCUMENT.value:
+            content_type = "application/pdf"
+        case FeatureType.IMAGE.value:
+            content_type = "application/octet-stream"
+        case FeatureType.TABLE.value:
+            content_type = None
+
+    files = {"uploadfile": (file_name, file_bytes, content_type)}
+    
+    async with httpx.AsyncClient() as upload_client:
+        host = f"{os.environ['TOPOSOID_FILE_UPLOAD_WEB_HOST']}:{os.environ['TOPOSOID_FILE_UPLOAD_WEB_PORT']}"
+        upload_response = await upload_client.post(
+            f"http://{host}/upload",
+            data=upload_context.model_dump(),  # Pydanticモデルはdict化して渡す
+            files=files,
+            headers=headers
+        )
+    return UploadResult.model_validate(upload_response.json())
+
+def get_upload_error_message(uploadResult:UploadResult):
+    message = ""
+    match uploadResult.status:
+        case UploadStatusType.OK.value:
+            message = ""
+        case UploadStatusType.FOUND_INFECTED_FILE.value:
+            message = "An infected file was detected. The file has been deleted."
+        case UploadStatusType.SCAN_ERROR.value:
+            message = "A problem was detected during the file scan. The file has been deleted."
+        case UploadStatusType.FILE_FORMAT_ERROR.value:
+            message = "This file format is not supported."
+        case UploadStatusType.ORIGINAL_FILE_TRANSFER_ERROR.value:
+            message = "File transfer failed."
+        case UploadStatusType.CONVERT_ERROR.value:
+            message = "File conversion failed."
+        case UploadStatusType.CONVERT_FILE_TRANSFER_ERROR.value:
+            message = "File transfer failed."
+        case _:
+            message = "The upload process failed."
+    return message
 
 @mcp.tool()
 async def search_sentence(

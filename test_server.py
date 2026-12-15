@@ -1,24 +1,29 @@
 import os
 import base64
+import anyio
+import httpx
 import pytest
 #from mcp.client import Client
-from server import combine_knowledge_trees, create_knowledge_leaf, mcp 
-from model import AnalyzedEdgeMCP, DeductionStatusMCP, DocumentUploadResponseMCP, DocumentRegisterProgressResponseMCP, SearchResponseMCP, SentenceInfoRequestMCP, SentenceForDeductionRequestMCP, SentenceForDeductionResponseMCP, FeatureInfoRequestMCP, FeatureForDeductionRequestMCP, DeductionResultMCP, SentenceRelationsRequestMCP, KnowledgeBaseSideInfoMCP
+from server import combine_knowledge_trees, create_knowledge_leaf, get_upload_error_message, mcp, upload 
+from model import AnalyzedEdgeMCP, DeductionStatusMCP, DocumentUploadResponseMCP, DocumentRegisterProgressResponseMCP, SearchResponseMCP, SentenceInfoRequestMCP, SentenceForDeductionRequestMCP, SentenceForDeductionResponseMCP, FeatureInfoRequestMCP, FeatureForDeductionRequestMCP, DeductionResultMCP, SentenceRelationsRequestMCP, KnowledgeBaseSideInfoMCP, UploadStatusMCP
 import time
 import copy
 from fastmcp.utilities.tests import asgi_client
 from pydantic import TypeAdapter
 import itertools
-from ToposoidCommon.model import KeyValueStoreInfo, TransversalState
+from ToposoidCommon.model import Document, KeyValueStoreInfo, RegisteredDocumentContentResult, TransversalState, UploadContentContext, UploadResult
 from ToposoidCommon.constants import FeatureType
 import ToposoidCommon as tc
 from fastapi.encoders import jsonable_encoder
 import shutil
 from pathlib import Path
+import pytest_asyncio
 IN_MEMORY_DB_UTILS =  tc.InMemoryDbUtils()
 RSA_UTILS = tc.RsaUtils()
 SHARED_IMAGE_DIR = "/tmp/inbox/images/"
 SHARED_TABLE_DIR = "/tmp/inbox/tables/"
+READ_TIMEOUT = 60.0
+timeout = httpx.Timeout(5.0, read=READ_TIMEOUT)
 
 
 apiToken = "hauApeYNdWgUg4Td0mT38d/TKx1hWX2QdbRc2kXPRi7iYIW9X+SmhnmivFuiPsLNOzaeIDPCpopZaMQE8JCkAA=="
@@ -35,12 +40,15 @@ def mcp_server():
     yield mcp
 
 
-@pytest.fixture(scope="session", autouse=True)
-def test_environment():
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def test_environment():
     # コンストラクタ相当
     print("テスト全体の初期化")
     # API接続、テストデータ登録など
     IN_MEMORY_DB_UTILS.getData(KeyValueStoreInfo(identifier=transversalState.userId, key="TOPOSOID_API_TOKEN", value=""), transversalStateOnInitialState)
+    # ナレッジ登録
+    documentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
     yield
 
     # デストラクタ相当
@@ -49,12 +57,44 @@ def test_environment():
     IN_MEMORY_DB_UTILS.removeData(KeyValueStoreInfo(identifier=transversalState.userId, key="TOPOSOID_API_TOKEN", value=""), transversalState)
 
 
+async def register_knowledge(file_name):
+    try:
+        with open(file_name, "rb") as f:
+            file_bytes: bytes = f.read()            
+    except Exception as e:
+        return DocumentUploadResponseMCP(documentId="", uploadStatusMCP=UploadStatusMCP(status="failure", statusCode=6, message=str(e)))
+    
+    uploadResult:UploadResult = await upload(file_name, file_bytes, FeatureType.DOCUMENT.value, transversalStateStr)
 
+    message = get_upload_error_message(uploadResult)
+    if not message == "":
+        return DocumentUploadResponseMCP(documentId="", uploadStatusMCP=UploadStatusMCP(status="failure", statusCode=uploadResult.status, message=message))
+
+    document = Document(documentId="", filename=file_name, url=uploadResult.url, size=0)
+    register_response = await anyio.to_thread.run_sync(_call_sync_registerDocument, document, transversalStateStr)
+    registeredDocumentContentResult = RegisteredDocumentContentResult.model_validate(register_response.json())
+    if not registeredDocumentContentResult.statusInfo.status == "OK": 
+        return DocumentUploadResponseMCP(documentId="", uploadStatusMCP=UploadStatusMCP(status="failure", statusCode=-1, message="The upload process failed."))
+        
+    documentUploadResponseMCP = DocumentUploadResponseMCP(documentId=registeredDocumentContentResult.document.documentId, uploadStatusMCP=UploadStatusMCP(status="success", statusCode=1, message=""))
+    return documentUploadResponseMCP
+
+
+def _call_sync_registerDocument(document:Document, transversalState:str) -> dict:
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    host = f"{os.environ['TOPOSOID_CONTENTS_ADMIN_WEB_HOST']}:{os.environ['TOPOSOID_CONTENTS_ADMIN_WEB_PORT']}"
+    with httpx.Client(timeout=timeout) as client:
+        register_response = client.post(
+            f"http://{host}/registerDocument",
+            json=document.model_dump(),  # Pydanticモデルはdict化して渡す
+            headers=headers
+        )            
+        return register_response
+
+
+"""
 @pytest.mark.asyncio
 async def test_upload_document_tool_integration(mcp_server):
-    """【結合テスト】Base64化されたファイルデータを流し込んで本物APIと通信テスト"""
-    
-    
     real_file_path = "test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf"
     
     assert os.path.exists(real_file_path), f"テストファイルがありません: {real_file_path}"
@@ -101,7 +141,7 @@ async def test_upload_document_tool_integration(mcp_server):
         if count > 10:
             break
         time.sleep(5)
-
+"""
 
 @pytest.mark.asyncio
 async def test_sentence_search_tool_integration(mcp_server):
