@@ -48,7 +48,7 @@ async def test_environment():
     # API接続、テストデータ登録など
     IN_MEMORY_DB_UTILS.getData(KeyValueStoreInfo(identifier=transversalState.userId, key="TOPOSOID_API_TOKEN", value=""), transversalStateOnInitialState)
     # ナレッジ登録
-    documentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
+    
     yield
 
     # デストラクタ相当
@@ -64,13 +64,13 @@ async def register_knowledge(file_name):
     except Exception as e:
         return DocumentUploadResponseMCP(documentId="", uploadStatusMCP=UploadStatusMCP(status="failure", statusCode=6, message=str(e)))
     
-    uploadResult:UploadResult = await upload(file_name, file_bytes, FeatureType.DOCUMENT.value, transversalStateStr)
+    uploadResult:UploadResult = await upload(Path(file_name).name, file_bytes, FeatureType.DOCUMENT.value, transversalStateStr)
 
     message = get_upload_error_message(uploadResult)
     if not message == "":
         return DocumentUploadResponseMCP(documentId="", uploadStatusMCP=UploadStatusMCP(status="failure", statusCode=uploadResult.status, message=message))
 
-    document = Document(documentId="", filename=file_name, url=uploadResult.url, size=0)
+    document = Document(documentId="", filename=Path(file_name).name, url=uploadResult.url, size=0)
     register_response = await anyio.to_thread.run_sync(_call_sync_registerDocument, document, transversalStateStr)
     registeredDocumentContentResult = RegisteredDocumentContentResult.model_validate(register_response.json())
     if not registeredDocumentContentResult.statusInfo.status == "OK": 
@@ -146,6 +146,8 @@ async def test_upload_document_tool_integration(mcp_server):
 @pytest.mark.asyncio
 async def test_sentence_search_tool_integration(mcp_server):
     """文章検索の単体テスト"""
+    documentUploadResponseMCP:DocumentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
+    print(documentUploadResponseMCP.uploadStatusMCP)
 
     async with asgi_client(mcp_server, headers=CUSTOM_HEADER) as client:
         result = await client.call_tool(
