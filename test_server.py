@@ -12,8 +12,12 @@ import itertools
 from ToposoidCommon.model import KeyValueStoreInfo, TransversalState
 import ToposoidCommon as tc
 from fastapi.encoders import jsonable_encoder
+import shutil
+from pathlib import Path
 IN_MEMORY_DB_UTILS =  tc.InMemoryDbUtils()
 RSA_UTILS = tc.RsaUtils()
+SHARED_IMAGE_DIR = "/tmp/inbox/images/"
+SHARED_TABLE_DIR = "/tmp/inbox/tables/"
 
 
 apiToken = "hauApeYNdWgUg4Td0mT38d/TKx1hWX2QdbRc2kXPRi7iYIW9X+SmhnmivFuiPsLNOzaeIDPCpopZaMQE8JCkAA=="
@@ -125,21 +129,13 @@ async def test_image_search_tool_integration(mcp_server):
     real_file_path = "test_data/test_image1.jpg"
     
     assert os.path.exists(real_file_path), f"テストファイルがありません: {real_file_path}"
-    
-    test_file_name = os.path.basename(real_file_path)
-    with open(real_file_path, "rb") as f:
-        real_file_bytes = f.read()
-        
-    # 【重要】バイナリをBase64文字列に変換する
-    test_file_base64 = base64.b64encode(real_file_bytes)
-
+    shutil.copy(real_file_path, SHARED_IMAGE_DIR + Path(real_file_path).name)
 
     async with asgi_client(mcp_server, headers=CUSTOM_HEADER) as client:
         result = await client.call_tool(
             "search_image", 
             arguments={
-                "file_name": test_file_name,
-                "file_base64": test_file_base64,
+                "file_path": Path(real_file_path).name,
                 "similarity_threshold": 0.85
             }
         )
@@ -153,26 +149,18 @@ async def test_image_search_tool_integration(mcp_server):
 
 @pytest.mark.asyncio
 async def test_table_search_tool_integration(mcp_server):
-    """画像検索の単体テスト"""
+    """テーブ検索の単体テスト"""
 
     real_file_path = "test_data/JAPANESE_TEST_TABLE.tsv"
     
     assert os.path.exists(real_file_path), f"テストファイルがありません: {real_file_path}"
+    shutil.copy(real_file_path, SHARED_TABLE_DIR + Path(real_file_path).name)
     
-    test_file_name = os.path.basename(real_file_path)
-    with open(real_file_path, "rb") as f:
-        real_file_bytes = f.read()
-        
-    # 【重要】バイナリをBase64文字列に変換する
-    test_file_base64 = base64.b64encode(real_file_bytes)
-
-
     async with asgi_client(mcp_server, headers=CUSTOM_HEADER) as client:
         result = await client.call_tool(
             "search_table", 
             arguments={
-                "file_name": test_file_name,
-                "file_base64": test_file_base64,
+                "file_path": Path(real_file_path).name,
                 "sheetname": "",
                 "similarity_threshold": 0.9
             }

@@ -20,5 +20,8 @@ RUN apt-get update && apt-get upgrade -y \
 && sed s/__##GIT_BRANCH##__/${TARGET_BRANCH}/g pyproject.toml.template > pyproject.toml \
 && uv sync \
 && uv add git+https://github.com/toposoid/toposoid-python-lib.git@${TARGET_BRANCH}#egg=ToposoidCommon \
-&& mkdir -p /tmp/share
+&& mkdir -p /tmp/share \
+&& mkdir -p /tmp/inbox/images \
+&& mkdir -p /tmp/inbox/tables
+
 

@@ -14,6 +14,7 @@ import os
 from pydantic import TypeAdapter
 import json
 from middleware import ApiTokenMiddleware
+from pathlib import Path
 
 from model import (
     # 既存のインポート...
@@ -21,6 +22,9 @@ from model import (
     PrepairingKnowledgeNodeMCP,
     PrepairingKnowledgeTreeMCP,
 )
+
+SHARED_IMAGE_DIR = "/tmp/inbox/images/"
+SHARED_TABLE_DIR = "/tmp/inbox/tables/"
 
 READ_TIMEOUT = 60.0
 timeout = httpx.Timeout(5.0, read=READ_TIMEOUT)
@@ -286,16 +290,14 @@ def _call_sync_searchSentence(
 
 @mcp.tool()
 async def search_image(
-    file_name: str,
-    file_base64: str,  
+    file_path: str,    
     similarity_threshold:float,  
     headers: dict = CurrentHeaders()  
 ) -> SearchResponseMCP:
-    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base.
+    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
 
     Args:
-        - file_name: Name of the image file to be uploaded (including the file extension).
-        - file_base64: A string consisting of the binary data of a image file encoded in Base64.
+        - file_path: Path of the image file to be uploaded (including the file extension). Please specify the path as a relative path starting from `inbox_images`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
         - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
         - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
     
@@ -305,16 +307,19 @@ async def search_image(
     
     try:
         try:
-            file_bytes = base64.b64decode(file_base64)
+            with open(SHARED_IMAGE_DIR+file_path, "rb") as f:
+                file_bytes: bytes = f.read()            
         except Exception as e:
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
+        
         transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(file_name, file_bytes, FeatureType.IMAGE.value, transversalState)
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalState)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
+        
+        #ファイルの削除
+        Path(SHARED_IMAGE_DIR+file_path).unlink() 
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         imageReference = ImageReference(reference=reference, x=0,y=0, width=0, height=0)
@@ -346,17 +351,15 @@ def _call_sync_searchImage(
 
 @mcp.tool()
 async def search_table(
-    file_name: str,
-    file_base64: str,  
+    file_path: str,
     sheetname: str,
     similarity_threshold:float ,
     headers: dict = CurrentHeaders()
 ) -> SearchResponseMCP:
-    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base.
+    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
 
     Args:
-        - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded.
-        - file_base64: A string consisting of the binary data of a tabular file encoded in Base64.
+        - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
         - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
         - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
     
@@ -367,16 +370,20 @@ async def search_table(
 
     try:
         try:
-            file_bytes = base64.b64decode(file_base64)
+            with open(SHARED_TABLE_DIR+file_path, "rb") as f:
+                file_bytes: bytes = f.read()            
         except Exception as e:
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
 
         #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
         transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(file_name, file_bytes, FeatureType.TABLE.value, transversalState)
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalState)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
+
+        #ファイルの削除
+        Path(SHARED_TABLE_DIR+file_path).unlink() 
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         tableReference = TableReference(reference=reference, sheetNameForExcel=sheetname)
