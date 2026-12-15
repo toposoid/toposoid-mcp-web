@@ -543,12 +543,19 @@ async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, feat
 
     #まずファイルをアップロードして、urlを確定させる。
     try:
-        file_bytes = base64.b64decode(featureInfoRequestMCP.filebase64)
-    except Exception as e:
-        raise Exception(message=str(e))
+        if featureInfoRequestMCP.featureType == FeatureType.IMAGE.value:
+            filepath = SHARED_IMAGE_DIR+featureInfoRequestMCP.filepath
+        elif featureInfoRequestMCP.featureType == FeatureType.TABLE.value:
+            filepath = SHARED_TABLE_DIR+featureInfoRequestMCP.filepath
+        else:
+            raise Exception("An invalid FeatureType was specified. FeatureType:" + str(featureInfoRequestMCP.featureType))
         
+        with open(filepath, "rb") as f:
+            file_bytes: bytes = f.read()            
+    except Exception as e:
+        return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))        
     
-    uploadResult:UploadResult = await upload(featureInfoRequestMCP.filename, file_bytes, featureInfoRequestMCP.featureType, transversalState)
+    uploadResult:UploadResult = await upload(Path(filepath).name, file_bytes, featureInfoRequestMCP.featureType, transversalState)
     message = get_upload_error_message(uploadResult)
     if not message == "":
         raise Exception(message)
@@ -685,9 +692,11 @@ async def exec_deduction(
                 json=targetProblem.model_dump(),
                 headers=headers
             )            
-
-        analyzedEdges = AnalyzedEdges.model_validate(deduction_response.json())
-        return DeductionResultMCP(analyzedEdges=convert_analyze_edges(analyzedEdges.analyzedEdges), deductionStatus=DeductionStatusMCP(status="success", message=""))
+        if deduction_response.status_code == 200:
+            analyzedEdges = AnalyzedEdges.model_validate(deduction_response.json())
+            return DeductionResultMCP(analyzedEdges=convert_analyze_edges(analyzedEdges.analyzedEdges), deductionStatus=DeductionStatusMCP(status="success", message=""))
+        else:            
+            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str("status_code:" + str(deduction_response.status_code))))    
     except Exception as e:
         return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
 

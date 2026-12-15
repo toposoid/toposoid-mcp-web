@@ -10,6 +10,7 @@ from fastmcp.utilities.tests import asgi_client
 from pydantic import TypeAdapter
 import itertools
 from ToposoidCommon.model import KeyValueStoreInfo, TransversalState
+from ToposoidCommon.constants import FeatureType
 import ToposoidCommon as tc
 from fastapi.encoders import jsonable_encoder
 import shutil
@@ -234,19 +235,19 @@ async def test_add_feature_info_tool_integration(mcp_server):
 
     sentenceForDeductionResponseMCP = SentenceForDeductionResponseMCP.model_validate_json(result.content[0].text )
     real_file_path = "test_data/test_image1.jpg"
-    test_file_name = os.path.basename(real_file_path)
-    with open(real_file_path, "rb") as f:
-        real_file_bytes = f.read()
+    shutil.copy(real_file_path, SHARED_IMAGE_DIR + Path(real_file_path).name)
+    test_file_path = Path(real_file_path).name
+    #with open(real_file_path, "rb") as f:
+    #    real_file_bytes = f.read()
         
     # 【重要】バイナリをBase64文字列に変換する
-    test_file_base64 = base64.b64encode(real_file_bytes)
+    #test_file_base64 = base64.b64encode(real_file_bytes)
     feature1 = FeatureInfoRequestMCP(
         sentenceId =  sentenceForDeductionResponseMCP.premiseSentences[0].sentenceId,
         isWholeSentence = True,
         surfaceIndex = -1,
-        featureType = 1,
-        filename = test_file_name,
-        filebase64 = test_file_base64,
+        featureType = FeatureType.IMAGE.value,
+        filepath = test_file_path,        
         sheetname = "",
     )
 
@@ -268,19 +269,19 @@ async def test_add_feature_info_tool_integration(mcp_server):
     assert sentenceForDeductionResponseMCP1.premiseSentences[0].features[0].url.startswith("http://toposoid-contents-admin-web")
 
     real_file_path2 = "test_data/JAPANESE_TEST_TABLE.tsv"
-    test_file_name2 = os.path.basename(real_file_path)
-    with open(real_file_path2, "rb") as f:
-        real_file_bytes2 = f.read()
+    shutil.copy(real_file_path2, SHARED_TABLE_DIR + Path(real_file_path2).name)
+    test_file_path2 = Path(real_file_path2).name
+    #with open(real_file_path2, "rb") as f:
+    #    real_file_bytes2 = f.read()
         
     # 【重要】バイナリをBase64文字列に変換する
-    test_file_base642 = base64.b64encode(real_file_bytes2)
+    #test_file_base642 = base64.b64encode(real_file_bytes2)
     feature2 = FeatureInfoRequestMCP(
         sentenceId =  sentenceForDeductionResponseMCP.claimSentences[0].sentenceId,
         isWholeSentence = True,
         surfaceIndex = -1,
         featureType = 2,
-        filename = test_file_name2,
-        filebase64 = test_file_base642,
+        filepath = test_file_path2,
         sheetname = "",
     )
     
@@ -374,19 +375,21 @@ async def test_combine_tree_tool_integration(mcp_server):
 
     sentenceForDeductionResponseMCP1 = SentenceForDeductionResponseMCP.model_validate_json(result.content[0].text )
     real_file_path = "test_data/test_image1.jpg"
-    test_file_name = os.path.basename(real_file_path)
-    with open(real_file_path, "rb") as f:
-        real_file_bytes = f.read()
+    shutil.copy(real_file_path, SHARED_IMAGE_DIR + Path(real_file_path).name)
+    test_file_path = Path(real_file_path).name
+
+    #test_file_name = os.path.basename(real_file_path)
+    #with open(real_file_path, "rb") as f:
+    #    real_file_bytes = f.read()
         
     # 【重要】バイナリをBase64文字列に変換する
-    test_file_base64 = base64.b64encode(real_file_bytes)
+    #test_file_base64 = base64.b64encode(real_file_bytes)
     feature1 = FeatureInfoRequestMCP(
         sentenceId =  sentenceForDeductionResponseMCP1.claimSentences[0].sentenceId,
         isWholeSentence = True,
         surfaceIndex = -1,
         featureType = 1,
-        filename = test_file_name,
-        filebase64 = test_file_base64,
+        filepath = test_file_path,        
         sheetname = "",
     )
 
@@ -420,19 +423,21 @@ async def test_combine_tree_tool_integration(mcp_server):
 
 
     real_file_path2 = "test_data/JAPANESE_TEST_TABLE.tsv"
-    test_file_name2 = os.path.basename(real_file_path2)
-    with open(real_file_path2, "rb") as f:
-        real_file_bytes2 = f.read()
+    shutil.copy(real_file_path2, SHARED_TABLE_DIR + Path(real_file_path2).name)
+    test_file_path2 = Path(real_file_path2).name
+
+    #test_file_name2 = os.path.basename(real_file_path2)
+    #with open(real_file_path2, "rb") as f:
+    #    real_file_bytes2 = f.read()
         
     # 【重要】バイナリをBase64文字列に変換する
-    test_file_base642 = base64.b64encode(real_file_bytes2)
+    #test_file_base642 = base64.b64encode(real_file_bytes2)
     feature2 = FeatureInfoRequestMCP(
         sentenceId =  sentenceForDeductionResponseMCP2.claimSentences[0].sentenceId,
         isWholeSentence = True,
         surfaceIndex = -1,
         featureType = 2,
-        filename = test_file_name2,
-        filebase64 = test_file_base642,
+        filepath = test_file_path2,
         sheetname = "",
     )
     

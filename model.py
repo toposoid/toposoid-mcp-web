@@ -59,8 +59,7 @@ class FeatureInfoRequestMCP(BaseModel):
     isWholeSentence: bool = Field(description="Whether the feature applies to the entire sentence. If isWholeSentence is True, set surfaceIndex to -1.")
     surfaceIndex: int = Field(description="The feature is applied to an index within the `surfaces` list of `SentenceInfoResponseMCP`. The `surfaces` list consists of words or phrases obtained by segmenting a sentence through predicate-argument structure analysis. If `isWholeSentence` is `False`, the feature specifies an index within this `surfaces` list.")
     featureType: int = Field(description="Set 1 for images and 2 for tabular data.")
-    filename: str = Field(description="An image file name or a tabular data file name. Note that tabular data must be in one of the following formats: CSV, TSV, XLSX, or XLS.")
-    filebase64: str = Field(description="A Base64-encoded string representing the binary data of a tabular file or image file with the specified filename.")
+    filepath: str = Field(description="An image file name or a tabular data file name. Note that tabular data must be in one of the following formats: CSV, TSV, XLSX, or XLS. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.")    
     sheetname: str = Field(description="For an Excel sheet, specify the sheet name. Otherwise, set an empty string.")
 
 class FeatureInfoResponseMCP(BaseModel):
