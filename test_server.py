@@ -50,7 +50,7 @@ async def test_environment():
     IN_MEMORY_DB_UTILS.getData(KeyValueStoreInfo(identifier=transversalState.userId, key="TOPOSOID_API_TOKEN", value=""), transversalStateOnInitialState)
     # ナレッジ登録
     documentUploadResponseMCP:DocumentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
-    time.sleep(30)
+    time.sleep(60)
     
     yield
 
