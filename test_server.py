@@ -24,6 +24,7 @@ SHARED_IMAGE_DIR = "/tmp/inbox/images/"
 SHARED_TABLE_DIR = "/tmp/inbox/tables/"
 READ_TIMEOUT = 60.0
 timeout = httpx.Timeout(5.0, read=READ_TIMEOUT)
+import time
 
 
 apiToken = "hauApeYNdWgUg4Td0mT38d/TKx1hWX2QdbRc2kXPRi7iYIW9X+SmhnmivFuiPsLNOzaeIDPCpopZaMQE8JCkAA=="
@@ -48,6 +49,8 @@ async def test_environment():
     # API接続、テストデータ登録など
     IN_MEMORY_DB_UTILS.getData(KeyValueStoreInfo(identifier=transversalState.userId, key="TOPOSOID_API_TOKEN", value=""), transversalStateOnInitialState)
     # ナレッジ登録
+    documentUploadResponseMCP:DocumentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
+    time.sleep(30)
     
     yield
 
@@ -146,9 +149,6 @@ async def test_upload_document_tool_integration(mcp_server):
 @pytest.mark.asyncio
 async def test_sentence_search_tool_integration(mcp_server):
     """文章検索の単体テスト"""
-    documentUploadResponseMCP:DocumentUploadResponseMCP = await register_knowledge("test_data/JAPANESE_DOCUMENT_FOR_TEST.pdf")
-    print(documentUploadResponseMCP.uploadStatusMCP)
-
     async with asgi_client(mcp_server, headers=CUSTOM_HEADER) as client:
         result = await client.call_tool(
             "search_sentence", 
