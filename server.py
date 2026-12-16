@@ -15,7 +15,9 @@ from pydantic import TypeAdapter
 import json
 from middleware import ApiTokenMiddleware
 from pathlib import Path
-
+import traceback
+import ToposoidCommon as tc
+LOG = tc.LogUtils(__name__)
 from model import (
     # 既存のインポート...
     PrepairingKnowledgeLeafMCP,
@@ -33,6 +35,723 @@ mcp_app = mcp.http_app()
 
 # FastMCPのASGIアプリを認証ミドルウェアで包む
 app = ApiTokenMiddleware(mcp_app)
+
+async def upload(file_name:str, file_bytes:bytes, featureType:int, transversalState:str):
+
+    # 1. 既存のPydanticモデルを組み立てる
+    upload_context = UploadContentContext(featureType=featureType, url="")
+    
+    # 2. ヘッダー情報の取得（元コードのタプルバグを修正: 末尾のカンマを除去）
+    headers = {"X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    
+    # 3. 内部で自社REST APIを叩く
+    content_type = None
+    match featureType:
+        case FeatureType.DOCUMENT.value:
+            content_type = "application/pdf"
+        case FeatureType.IMAGE.value:
+            content_type = "application/octet-stream"
+        case FeatureType.TABLE.value:
+            content_type = None
+
+    files = {"uploadfile": (file_name, file_bytes, content_type)}
+    
+    async with httpx.AsyncClient() as upload_client:
+        host = f"{os.environ['TOPOSOID_FILE_UPLOAD_WEB_HOST']}:{os.environ['TOPOSOID_FILE_UPLOAD_WEB_PORT']}"
+        upload_response = await upload_client.post(
+            f"http://{host}/upload",
+            data=upload_context.model_dump(),  # Pydanticモデルはdict化して渡す
+            files=files,
+            headers=headers
+        )
+    return UploadResult.model_validate(upload_response.json())
+
+def get_upload_error_message(uploadResult:UploadResult):
+    message = ""
+    match uploadResult.status:
+        case UploadStatusType.OK.value:
+            message = ""
+        case UploadStatusType.FOUND_INFECTED_FILE.value:
+            message = "An infected file was detected. The file has been deleted."
+        case UploadStatusType.SCAN_ERROR.value:
+            message = "A problem was detected during the file scan. The file has been deleted."
+        case UploadStatusType.FILE_FORMAT_ERROR.value:
+            message = "This file format is not supported."
+        case UploadStatusType.ORIGINAL_FILE_TRANSFER_ERROR.value:
+            message = "File transfer failed."
+        case UploadStatusType.CONVERT_ERROR.value:
+            message = "File conversion failed."
+        case UploadStatusType.CONVERT_FILE_TRANSFER_ERROR.value:
+            message = "File transfer failed."
+        case _:
+            message = "The upload process failed."
+    return message
+
+@mcp.tool()
+async def search_sentence(
+        sentence:str,
+        similarity_threshold:float,
+        headers: dict = CurrentHeaders()
+    ) -> SearchResponseMCP:
+    """This API searches the knowledge base for sentences similar to the specified sentence. The search results return sentences with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes text segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base.
+
+    Args:
+        - sentence: Text you want to search for.
+        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+    Returns:
+        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
+                        
+
+    """
+    try:
+        inputSentenceForSearch = InputSentenceForSearch(sentence=sentence, similarityThreshold=similarity_threshold)
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
+        transversalState = headers["x_toposoid_transversal_state"]
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchSentence, inputSentenceForSearch, transversalState)
+        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
+        LOG.info("[MCP]Text search successful.", transversalState)
+        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
+    except Exception as e:        
+        LOG.error(traceback.format_exc(), transversalState)
+        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
+
+def _call_sync_searchSentence(
+        inputSentenceForSearch: InputSentenceForSearch,
+        transversalState: str) -> dict:
+    
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
+    url = f"http://{host}/searchSentence"
+    with httpx.Client(timeout=timeout) as client:        
+        search_response = client.post(
+            url,
+            json=inputSentenceForSearch.model_dump(),
+            headers=headers
+        )            
+        return search_response
+
+
+@mcp.tool()
+async def search_image(
+    file_path: str,    
+    similarity_threshold:float,  
+    headers: dict = CurrentHeaders()  
+) -> SearchResponseMCP:
+    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
+
+    Args:
+        - file_path: Path of the image file to be uploaded (including the file extension). Please specify the path as a relative path starting from `inbox_images`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
+        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+    
+    Returns:
+        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
+    """    
+    
+    try:
+        try:
+            with open(SHARED_IMAGE_DIR+file_path, "rb") as f:
+                file_bytes: bytes = f.read()            
+        except Exception as e:
+            LOG.error(traceback.format_exc(), transversalState)
+            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
+        
+        transversalState = headers["x_toposoid_transversal_state"]
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalState)
+        message = get_upload_error_message(uploadResult)
+        if not message == "":
+            LOG.error(message, transversalState)
+            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
+        
+        #ファイルの削除
+        Path(SHARED_IMAGE_DIR+file_path).unlink() 
+
+        reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
+        imageReference = ImageReference(reference=reference, x=0,y=0, width=0, height=0)
+        inputImageForSearch = InputImageForSearch(imageReference=imageReference, similarityThreshold=similarity_threshold)        
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchImage, inputImageForSearch, transversalState)
+        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
+        LOG.info("[MCP]Image search successful.", transversalState)
+        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
+    
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
+
+
+def _call_sync_searchImage(
+        inputImageForSearch: InputImageForSearch,
+        transversalState: str) -> dict:
+    
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
+    url = f"http://{host}/searchImage"
+    with httpx.Client(timeout=timeout) as client:        
+        search_response = client.post(
+            url,
+            json=inputImageForSearch.model_dump(),
+            headers=headers
+        )            
+        return search_response
+
+
+
+@mcp.tool()
+async def search_table(
+    file_path: str,
+    sheetname: str,
+    similarity_threshold:float ,
+    headers: dict = CurrentHeaders()
+) -> SearchResponseMCP:
+    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
+
+    Args:
+        - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
+        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+    
+    Returns:
+        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
+
+    """    
+
+    try:
+        try:
+            with open(SHARED_TABLE_DIR+file_path, "rb") as f:
+                file_bytes: bytes = f.read()            
+        except Exception as e:
+            LOG.error(traceback.format_exc(), transversalState)
+            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
+
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
+        transversalState = headers["x_toposoid_transversal_state"]
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalState)
+        message = get_upload_error_message(uploadResult)
+        if not message == "":
+            LOG.error(message, transversalState)
+            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
+
+        #ファイルの削除
+        Path(SHARED_TABLE_DIR+file_path).unlink() 
+
+        reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
+        tableReference = TableReference(reference=reference, sheetNameForExcel=sheetname)
+        inputTableForSearch = InputTableForSearch(tableReference=tableReference, similarityThreshold=similarity_threshold)
+        
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchTable, inputTableForSearch, transversalState)
+        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
+        LOG.info("[MCP]Table search successful.", transversalState)
+        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
+    
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
+
+
+def _call_sync_searchTable(
+        inputTableForSearch: InputTableForSearch,
+        transversalState: str) -> dict:
+    
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
+    url = f"http://{host}/searchTable"
+    with httpx.Client(timeout=timeout) as client:        
+        search_response = client.post(
+            url,
+            json=inputTableForSearch.model_dump(),
+            headers=headers
+        )            
+        return search_response
+
+
+#---------------------------------------------------------------------------------------------------
+
+@mcp.tool()
+async def prepare_proposition_for_deduction(
+    sentence_for_deduction_request_mcp:SentenceForDeductionRequestMCP,
+    headers: dict = CurrentHeaders()) -> SentenceForDeductionResponseMCP:
+    """This API breaks down propositions into premises and claims, returning a structured input format derived from text data that is required for logical deduction. You can use `add_feature_for_deduction` to incorporate additional data, such as images or tabular information, into this structure. For `deductionType`, specify `1` for propositions that must be true for the purpose of the inference, and `2` for all others. The former should be set as a `regulation` in the `exec_deduction` API, while the latter should be set as a `hypothesis` in the same API.
+
+    Args:
+        - sentence_for_deduction_request_mcp: Proposition data containing premise and claim sentences and their logical relations. 
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+
+    Returns:
+        The analyzed and structured proposition data for deduction.
+    """    
+
+    try:
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
+        transversalState = headers["x_toposoid_transversal_state"]
+        #sentenceごとにidをつけてsplitし、SentenceInfoResponseMCPに整える。これをPremiseとClaimで行って、最終的にSentenceForDeductionResponseMCPの形式で返す
+        premiseSentences:List[SentenceInfoResponseMCP]= await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.premiseSentences))
+        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.claimSentences))
+
+        return SentenceForDeductionResponseMCP( 
+            deductionType=sentence_for_deduction_request_mcp.deductionType,
+            premiseSentences = premiseSentences,
+            premiseRelations = sentence_for_deduction_request_mcp.premiseRelations,
+            claimSentences = claimSentences,
+            claimRelations = sentence_for_deduction_request_mcp.claimRelations,
+            deductionStatus = DeductionStatusMCP(status="success", message="")
+        )
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return SentenceForDeductionResponseMCP( 
+            deductionType=sentence_for_deduction_request_mcp.deductionType,
+            premiseSentences = sentence_for_deduction_request_mcp.premiseSentences,
+            premiseRelations = sentence_for_deduction_request_mcp.premiseRelations,
+            claimSentences = sentence_for_deduction_request_mcp.claimSentences,
+            claimRelations = sentence_for_deduction_request_mcp.claimRelations,
+            deductionStatus = DeductionStatusMCP(status="failure", message=str(e))
+        )
+
+async def convert_sentence_info(sentenceInfoRequestMCP:SentenceInfoRequestMCP, transversalState) -> SentenceInfoResponseMCP:
+
+    surfaces = await anyio.to_thread.run_sync(_call_sync_split_sentence, sentenceInfoRequestMCP.sentence, transversalState)
+
+    return SentenceInfoResponseMCP(
+        sentenceId = str(uuid.uuid4()),
+        sentence = sentenceInfoRequestMCP.sentence,
+        isNegativeSentence = sentenceInfoRequestMCP.isNegativeSentence,
+        surfaces= surfaces,
+        features = []      
+    )
+
+
+def _call_sync_split_sentence(sentence:str, transversalState:str) -> List[str]:
+    
+    #英語なのか日本語なのかを見分ける必要がある。
+    #detected_language:DetectedLanguage = LangUtils.detectLangage(sentence)
+    single_sentence = SingleSentence(sentence=sentence)        
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    #host = "toposoid-sentence-parser-japanese-web:9001" if detected_language.lang == "ja_JP" else "toposoid-sentence-parser-english-web:9007"
+    host = f"{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_HOST']}:{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_PORT']}"
+    url = f"http://{host}/split"
+    with httpx.Client(timeout=timeout) as client:        
+        split_response = client.post(
+            url,
+            json=single_sentence.model_dump(),
+            headers=headers
+        )            
+
+    return sorted(split_response.json(), key=lambda x: x['index'])
+
+    
+
+
+@mcp.tool()
+async def add_feature_for_deduction(
+    feature_for_deduction_request_mcp:FeatureForDeductionRequestMCP,
+    headers: dict = CurrentHeaders()) -> SentenceForDeductionResponseMCP:
+    """Add an image or tabular-data feature to prepared deduction data. Before calling this tool, call `prepare_proposition_for_deduction` to create the structured deduction data. A feature can be associated with either an entire sentence or a specific element in its `surfaces` list. This tool adds one feature per call. To add multiple features, call this tool repeatedly, passing the response from the previous call as `sentenceForDeductionResponseMCP`.
+
+    Args:
+        - featureForDeductionRequestMCP: The prepared deduction data and the feature to add. Use a `sentenceId` contained in the prepared deduction data. When associating the feature with an entire sentence, set `isWholeSentence` to `True` and `surfaceIndex` to `-1`. Otherwise, set `isWholeSentence` to `False` and specify the target index in the sentence's `surfaces` list.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+
+    Returns:
+        The updated deduction data containing the added feature and its temporary URL.
+
+    """    
+
+    try:
+        featureInfoRequestMCP = feature_for_deduction_request_mcp.featureInfoRequestMCP
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
+        transversalState = headers["x_toposoid_transversal_state"]
+        #まず、FeatureInfoRequestMCP
+        premiseSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences))    
+        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimSentences))
+
+        
+        return SentenceForDeductionResponseMCP( 
+            deductionType=feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.deductionType,
+            premiseSentences = premiseSentences,
+            premiseRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseRelations,
+            claimSentences = claimSentences,
+            claimRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimRelations,
+            deductionStatus = DeductionStatusMCP(status="success", message="")            
+        )
+        
+        #return featureForDeductionRequestMCP.sentenceForDeductionResponseMCP
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return SentenceForDeductionResponseMCP( 
+            deductionType=feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.deductionType,
+            premiseSentences = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences,
+            premiseRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseRelations,
+            claimSentences = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCPclaimSentences,
+            claimRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimRelations,            
+            deductionStatus = DeductionStatusMCP(status="failure", message=str(e))
+        )
+
+
+async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, featureInfoRequestMCP:FeatureInfoRequestMCP, transversalState:str) -> SentenceInfoResponseMCP:
+    #処理対象以外は、処理しない。
+    if not sentenceInfoResponseMCP.sentenceId == featureInfoRequestMCP.sentenceId: return sentenceInfoResponseMCP
+
+    """
+    FeatureInfoRequestMCPから、FeatureInfoResponseMCPを作成する。
+    """
+
+    #まずファイルをアップロードして、urlを確定させる。
+    try:
+        if featureInfoRequestMCP.featureType == FeatureType.IMAGE.value:
+            filepath = SHARED_IMAGE_DIR+featureInfoRequestMCP.filepath
+        elif featureInfoRequestMCP.featureType == FeatureType.TABLE.value:
+            filepath = SHARED_TABLE_DIR+featureInfoRequestMCP.filepath
+        else:
+            raise Exception("An invalid FeatureType was specified. FeatureType:" + str(featureInfoRequestMCP.featureType))
+        
+        with open(filepath, "rb") as f:
+            file_bytes: bytes = f.read()            
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))        
+    
+    uploadResult:UploadResult = await upload(Path(filepath).name, file_bytes, featureInfoRequestMCP.featureType, transversalState)
+    message = get_upload_error_message(uploadResult)
+    if not message == "":
+        raise Exception(message)
+
+    feature = FeatureInfoResponseMCP(
+        sentenceId = featureInfoRequestMCP.sentenceId,
+        isWholeSentence = featureInfoRequestMCP.isWholeSentence,
+        surfaceIndex =  featureInfoRequestMCP.surfaceIndex,
+        featureType = featureInfoRequestMCP.featureType,
+        url = uploadResult.url,
+        sheetname = featureInfoRequestMCP.sheetname
+    )
+
+    #TODO:既存のfeatureとバッティングしていないかチェックする。
+    sentenceInfoResponseMCP.features.append(feature)    
+    return sentenceInfoResponseMCP
+
+#---------------------------------------------------------------------------------------------------
+
+
+def convert_relation(sentenceRelationsRequestMCP: SentenceRelationsRequestMCP) -> List[PropositionRelation]:
+    return PropositionRelation(operator=sentenceRelationsRequestMCP.operator,sourceIndex=sentenceRelationsRequestMCP.sourceIndex, destinationIndex=sentenceRelationsRequestMCP.destinationIndex)
+
+
+def convert_image(featureInfoResponseMCP:FeatureInfoResponseMCP, surfaces:List[Dict]) -> KnowledgeForImage | None:
+    if not featureInfoResponseMCP.featureType == FeatureType.IMAGE.value: return None
+
+    surfaces = list(filter(lambda x: x["index"] == featureInfoResponseMCP.surfaceIndex, surfaces))
+    surface = surfaces[0] if len(surfaces) > 0 else ""
+    reference = Reference(
+        url = featureInfoResponseMCP.url, 
+        surface = surface, 
+        surfaceIndex=featureInfoResponseMCP.surfaceIndex, 
+        isWholeSentence=featureInfoResponseMCP.isWholeSentence, 
+        originalUrlOrReference="",
+        metaInformations=[])
+
+    imageReference = ImageReference(
+        reference=reference,
+        x = 0,
+        y = 0,
+        width = 0,
+        height =0
+    )
+    return KnowledgeForImage(id="", imageReference= imageReference)
+    
+def convert_table(featureInfoResponseMCP:FeatureInfoResponseMCP, surfaces:List[Dict]) -> KnowledgeForTable | None:
+    if not featureInfoResponseMCP.featureType == FeatureType.TABLE.value: return None
+
+    surfaces = list(filter(lambda x: x["index"] == featureInfoResponseMCP.surfaceIndex, surfaces))
+    surface = surfaces[0] if len(surfaces) > 0 else ""
+    reference = Reference(
+        url = featureInfoResponseMCP.url, 
+        surface = surface, 
+        surfaceIndex=featureInfoResponseMCP.surfaceIndex, 
+        isWholeSentence=featureInfoResponseMCP.isWholeSentence, 
+        originalUrlOrReference="",
+        metaInformations=[])
+
+    tableReference = TableReference(
+        reference=reference,
+        sheetNameForExcel=featureInfoResponseMCP.sheetname
+    )
+    return KnowledgeForTable(id="", tableReference= tableReference)
+    
+
+def convert_knowledge(sentenceInfoResponseMCP:SentenceInfoResponseMCP) -> List[Knowledge]:
+
+    return Knowledge(
+       sentence=sentenceInfoResponseMCP.sentence,
+       lang="",
+       isNegativeSentence=sentenceInfoResponseMCP.isNegativeSentence,
+       extentInfoJson = "{}",
+       knowledgeForImages=list(filter(lambda x: x is not None, list(map(lambda x: convert_image(x, sentenceInfoResponseMCP.surfaces) , sentenceInfoResponseMCP.features)))),
+       knowledgeForTables=list(filter(lambda x: x is not None, list(map(lambda x: convert_table(x, sentenceInfoResponseMCP.surfaces) , sentenceInfoResponseMCP.features))))
+    )
+
+def convert_matched_feature_info(matchedFeatureInfoList:List[MatchedFeatureInfo]) -> List[MatchedFeatureInfoMCP]:
+    return list(map(lambda x: MatchedFeatureInfoMCP(featureId=x.featureId, featureType=x.featureType, similarity=x.similarity), matchedFeatureInfoList))
+
+def convert_knowledgebase_side_info(knowledgeBaseSideInfoList:List[KnowledgeBaseSideInfo]) -> List[KnowledgeBaseSideInfoMCP]:
+    return list(map(lambda x: KnowledgeBaseSideInfoMCP(propositionId=x.propositionId, sentenceId=x.sentenceId, featureInfoList=convert_matched_feature_info(x.featureInfoList), deductionUnits=x.deductionUnits, isNegativeMeaning=x.isNegativeMeaning), knowledgeBaseSideInfoList))
+
+def convert_analyzed_node(analyzedNode:AnalyzedNode) -> AnalyzedNodeMCP:
+    return AnalyzedNodeMCP(sentence=analyzedNode.sentence, assignment=analyzedNode.assignment, reasons=convert_knowledgebase_side_info(analyzedNode.reasons), status=analyzedNode.status, isNegativeSentence=analyzedNode.isNegativeSentence)
+
+def convert_analyze_edges(analyzedEdges:List[AnalyzedEdge]) -> List[AnalyzedEdgeMCP]:
+    return list(map(lambda x: AnalyzedEdgeMCP(source=convert_analyzed_node(x.source), target=convert_analyzed_node(x.target),value=x.value), analyzedEdges))
+
+
+@mcp.tool()
+async def exec_deduction(
+    regulation:PrepairingKnowledgeTreeMCP, 
+    hypothesis:PrepairingKnowledgeTreeMCP,
+    headers: dict = CurrentHeaders()) -> DeductionResultMCP:
+    """Execute deduction using prepared `regulation` and `hypothesis` data. This API finds a combination that keeps the propositions defined in `regulation` true, while making the propositions defined in `hypothesis` true to the greatest extent possible. In this process, any propositions that align with the registered knowledge are treated as true by default. Before calling this tool, prepare both arguments by calling `prepare_proposition_for_deduction`. If features such as images or tabular data are required, add them by calling `add_feature_for_deduction` before executing the deduction. Furthermore, when converting to an argument type, if the type is `SentenceForDeductionResponseMCP`, use `create_knowledge_leaf` to generate a `PrepairingKnowledgeLeafMCP` object and pass it as the argument. If you are constructing a type by combining multiple `SentenceForDeductionResponseMCP` instances using logical operators, use `combine_knowledge_trees` and pass the resulting `PrepairingKnowledgeTreeMCP` object as the argument.
+    Note: The `regulation` field can be left empty; however, if you do so, please ensure that the data described below is assigned to `regulation`.
+
+        SentenceForDeductionResponseMCP(
+            deductionType=1,
+            premiseSentences=[],
+            premiseRelations=[],
+            claimSentences=[],
+            claimRelations=[],
+            deductionStatus=DeductionStatusMCP(status="", message="")
+         )
+
+    Args:
+        - regulation: Structured proposition data representing the rules, facts, or conditions used as the basis for the deduction.
+        - hypothesis: Structured proposition data representing the hypothesis to be evaluated against the regulation.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+
+    Returns:
+        The deduction result containing the analyzed edges and the processing
+        status. If `deductionStatus.status` is `failure`, refer to
+        `deductionStatus.message` for the error details.
+
+    """    
+
+
+    try:
+        transversalState = headers["x_toposoid_transversal_state"]        
+        regulationTree = convert_preparing_knowledge_tree(regulation)        
+        hypothesisTree = convert_preparing_knowledge_tree(hypothesis)
+        targetProblem = TargetProblem(regulation=regulationTree, hypothesis=hypothesisTree) 
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
+        #host = "toposoid-component-dispatcher-web:9004"
+        host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
+        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+        url = f"http://{host}/analyzeKnowledgeTree"
+        with httpx.Client(timeout=timeout) as client:        
+            deduction_response = client.post(
+                url,
+                json=targetProblem.model_dump(),
+                headers=headers
+            )            
+        if deduction_response.status_code == 200:
+            analyzedEdges = AnalyzedEdges.model_validate(deduction_response.json())
+            return DeductionResultMCP(analyzedEdges=convert_analyze_edges(analyzedEdges.analyzedEdges), deductionStatus=DeductionStatusMCP(status="success", message=""))
+        else:            
+            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str("status_code:" + str(deduction_response.status_code))))    
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
+
+
+
+@mcp.tool()
+def create_knowledge_leaf(
+    sentenceForDeductionResponseMCP: SentenceForDeductionResponseMCP
+    ) -> PrepairingKnowledgeLeafMCP:
+    """ This supports the data conversion of the `regulation` and `hypothesis` arguments used in `exec_deduction`. While `exec_deduction` requires propositions to be set, the `sentenceForDeductionResponseMCP` object—generated via `add_feature_for_deduction` and `prepare_proposition_for_deduction`—serves as the minimal propositional unit; this can be converted into a `PrepairingKnowledgeLeafMCP` type using `create_knowledge_leaf`. Since the `PrepairingKnowledgeTreeMCP` type is defined as `Union[PrepairingKnowledgeNodeMCP, PrepairingKnowledgeLeafMCP]`, it can be handled as a `PrepairingKnowledgeTreeMCP`. Furthermore, the `PrepairingKnowledgeLeafMCP` objects obtained as output from this function can be combined to form larger propositions. For more details, please refer to `combine_knowledge_trees`.
+
+        Args:
+            - sentenceForDeductionResponseMCP: The object—generated via `add_feature_for_deduction` and `prepare_proposition_for_deduction`—serves as the minimal propositional unit.
+
+        Returns:
+            An object obtained by converting `SentenceForDeductionResponseMCP` into a `PrepairingKnowledgeLeafMCP` type.            
+    """  
+    return PrepairingKnowledgeLeafMCP(leaf=sentenceForDeductionResponseMCP)
+    
+
+@mcp.tool()
+def combine_knowledge_trees(    
+    operator: str,
+    left_tree: PrepairingKnowledgeTreeMCP,
+    right_tree: PrepairingKnowledgeTreeMCP,
+    ) -> PrepairingKnowledgeTreeMCP:    
+    """ This feature supports data transformation for the `regulation` and `hypothesis` arguments used in `exec_deduction`. Since `exec_deduction` requires a proposition to be specified, you can combine two objects—generated via `create_knowledge_leaf` or this function, `combine_knowledge_trees`—using either an AND or an OR operation. By repeating this process, you can construct a more complex proposition to pass as an argument to `exec_deduction`.
+
+        Args:
+            - right_tree: `AND` or `OR`
+            - left_tree: Objects generated via `create_knowledge_leaf` and `combine_knowledge_trees`
+            - right_tree: Objects generated via `create_knowledge_leaf` and `combine_knowledge_trees`
+
+        Returns:
+            A PrepairingKnowledgeTreeMCP object obtained by combining left_tree and right_tree using a logical operator.
+    """  
+
+    return PrepairingKnowledgeNodeMCP(
+        operator=operator,
+        knowledgeLeft=left_tree,
+        knowledgeRight=right_tree,
+    )
+
+
+def convert_sentence_set(
+    source: SentenceForDeductionResponseMCP,
+) -> KnowledgeSentenceSet:
+    return KnowledgeSentenceSet(
+        premiseList=[
+            convert_knowledge(sentence)
+            for sentence in source.premiseSentences
+        ],
+        premiseLogicRelation=[
+            convert_relation(relation)
+            for relation in source.premiseRelations
+        ],
+        claimList=[
+            convert_knowledge(sentence)
+            for sentence in source.claimSentences
+        ],
+        claimLogicRelation=[
+            convert_relation(relation)
+            for relation in source.claimRelations
+        ],
+    )
+
+def convert_preparing_knowledge_tree(
+    tree: PrepairingKnowledgeTreeMCP,
+) -> KnowledgeTree:
+    if isinstance(tree, PrepairingKnowledgeLeafMCP):
+        return KnowledgeLeaf(
+            leaf=convert_sentence_set(tree.leaf)
+        )
+
+    if isinstance(tree, PrepairingKnowledgeNodeMCP):
+        return KnowledgeNode(
+            operator=tree.operator,
+            knowledgeLeft=convert_preparing_knowledge_tree(
+                tree.knowledgeLeft
+            ),
+            knowledgeRight=convert_preparing_knowledge_tree(
+                tree.knowledgeRight
+            ),
+        )
+
+    raise TypeError(
+        f"Unsupported preparing knowledge tree type: {type(tree)!r}"
+    )
+
+def reconvert_matched_feature_info(matchedFeatureInfoList:List[MatchedFeatureInfoMCP]) -> List[MatchedFeatureInfo]:
+    return list(map(lambda x: MatchedFeatureInfo(featureId=x.featureId, featureType=x.featureType, similarity=x.similarity), matchedFeatureInfoList))
+
+def reconvert_knowledgebase_side_info(knowledgeBaseSideInfoList:List[KnowledgeBaseSideInfoMCP]) -> List[KnowledgeBaseSideInfo]:
+    return list(map(lambda x: KnowledgeBaseSideInfo(propositionId=x.propositionId, sentenceId=x.sentenceId, featureInfoList=reconvert_matched_feature_info(x.featureInfoList), deductionUnits=x.deductionUnits, isNegativeMeaning=x.isNegativeMeaning), knowledgeBaseSideInfoList))
+
+def convert_evidences(evidences:List[Evidence]) -> List[EvidenceMCP]:
+    return list(map(lambda x: Evidence(documentId=x.documentId, filename=x.filename, sentences=x.sentences, images=x.images, tables=x.tables), evidences))
+
+
+@mcp.tool()
+def get_evidence_sentences_and_neighborhood(
+    knowledgeBaseSideInfoMCPList:List[KnowledgeBaseSideInfoMCP], 
+    headers: dict = CurrentHeaders()) -> List[EvidenceMCP]:
+    """
+    """
+
+    knowledgeBaseSideInfoList = reconvert_knowledgebase_side_info(knowledgeBaseSideInfoMCPList)    
+    transversalState = headers["x_toposoid_transversal_state"]        
+    host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
+    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+    url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
+    json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
+    with httpx.Client(timeout=timeout) as client:        
+        response = client.post(
+            url,
+            json=json_dict,
+            headers=headers
+        )      
+
+    adapter = TypeAdapter(list[Evidence])
+    evidences: list[Evidence] = adapter.validate_python(response.json())      
+
+    return convert_evidences(evidences)
+
+
+"""
+@mcp.tool()
+def get_final_json(tree_id: str) -> str:
+    
+    #3. 指定したIDのTreeの最終的なJSON構造（Scala APIにそのまま投げられる形）を返します。
+    
+    if tree_id not in TREE_CACHE:
+        return "エラー: 指定された ID が見つかりません。"
+    
+    tree_data = TREE_CACHE[tree_id]
+    # PydanticモデルをJSON文字列に変換 (Scala側がtypeフィールドを嫌う場合は、exclude_none等で調整してください)
+    return tree_data.model_dump_json(indent=2)
+"""
+
+"""
+@mcp.tool()
+async def exec_deduction(
+    regulation:SentenceForDeductionResponseMCP, 
+    hypothesis:SentenceForDeductionResponseMCP,
+    headers: dict = CurrentHeaders()) -> DeductionResultMCP:
+    Execute deduction using prepared `regulation` and `hypothesis` data. This API finds a combination that keeps the propositions defined in `regulation` true, while making the propositions defined in `hypothesis` true to the greatest extent possible. In this process, any propositions that align with the registered knowledge are treated as true by default. Before calling this tool, prepare both arguments by calling `prepare_proposition_for_deduction`. If features such as images or tabular data are required, add them by calling `add_feature_for_deduction` before executing the deduction. 
+    
+    Args:
+        - regulation: Structured proposition data representing the rules, facts, or conditions used as the basis for the deduction.
+        - hypothesis: Structured proposition data representing the hypothesis to be evaluated against the regulation.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
+
+    Returns:
+        The deduction result containing the analyzed edges and the processing
+        status. If `deductionStatus.status` is `failure`, refer to
+        `deductionStatus.message` for the error details.
+    
+    try:
+        transversalState = headers["x_toposoid_transversal_state"]
+        if not regulation.deductionType == 1: 
+            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message="The `deductionType` in `regulation` is not 1."))
+
+        if not hypothesis.deductionType == 2: 
+            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message="The `deductionType` in `hypothesis` is not 2."))
+
+        regulationKnowledgeSentenceSet =KnowledgeSentenceSet(
+            premiseList = list(map(lambda x: convert_knowledge(x), regulation.premiseSentences)),
+            premiseLogicRelation =list(map(lambda x: convert_relation(x), regulation.premiseRelations)), 
+            claimList = list(map(lambda x: convert_knowledge(x), regulation.claimSentences)), 
+            claimLogicRelation=list(map(lambda x: convert_relation(x), regulation.claimRelations)), 
+        )
+        
+        hypothesisKnowledgeSentenceSet =KnowledgeSentenceSet(
+            premiseList = list(map(lambda x: convert_knowledge(x), hypothesis.premiseSentences)),
+            premiseLogicRelation =list(map(lambda x: convert_relation(x), hypothesis.premiseRelations)), 
+            claimList = list(map(lambda x: convert_knowledge(x), hypothesis.claimSentences)), 
+            claimLogicRelation=list(map(lambda x: convert_relation(x), hypothesis.claimRelations)), 
+        )
+
+        regulationTree = KnowledgeTree(KnowledgeLeaf(leaf=regulationKnowledgeSentenceSet))
+        hypothesisTree = KnowledgeTree(KnowledgeLeaf(leaf=hypothesisKnowledgeSentenceSet))
+
+        targetProblem = TargetProblem(regulation=regulationTree, hypothesis=hypothesisTree) 
+        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
+        #host = "toposoid-component-dispatcher-web:9004"
+        host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
+        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+        url = f"http://{host}/analyzeKnowledgeTree"
+        with httpx.Client(timeout=timeout) as client:        
+            deduction_response = client.post(
+                url,
+                json=targetProblem.model_dump(),
+                headers=headers
+            )            
+
+        return DeductionResultMCP(analyzedEdges=AnalyzedEdges.model_validate(deduction_response.json()).analyzedEdges, deductionStatus=DeductionStatusMCP(status="success", message=""))
+    except Exception as e:
+        return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
+"""        
 
 '''
 @mcp.tool()
@@ -241,707 +960,3 @@ def _call_sync_document_registration_progress_sub(url: str, document_id: str, tr
         )            
         return register_response
 '''
-
-
-async def upload(file_name:str, file_bytes:bytes, featureType:int, transversalState:str):
-
-    # 1. 既存のPydanticモデルを組み立てる
-    upload_context = UploadContentContext(featureType=featureType, url="")
-    
-    # 2. ヘッダー情報の取得（元コードのタプルバグを修正: 末尾のカンマを除去）
-    headers = {"X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    
-    # 3. 内部で自社REST APIを叩く
-    content_type = None
-    match featureType:
-        case FeatureType.DOCUMENT.value:
-            content_type = "application/pdf"
-        case FeatureType.IMAGE.value:
-            content_type = "application/octet-stream"
-        case FeatureType.TABLE.value:
-            content_type = None
-
-    files = {"uploadfile": (file_name, file_bytes, content_type)}
-    
-    async with httpx.AsyncClient() as upload_client:
-        host = f"{os.environ['TOPOSOID_FILE_UPLOAD_WEB_HOST']}:{os.environ['TOPOSOID_FILE_UPLOAD_WEB_PORT']}"
-        upload_response = await upload_client.post(
-            f"http://{host}/upload",
-            data=upload_context.model_dump(),  # Pydanticモデルはdict化して渡す
-            files=files,
-            headers=headers
-        )
-    return UploadResult.model_validate(upload_response.json())
-
-def get_upload_error_message(uploadResult:UploadResult):
-    message = ""
-    match uploadResult.status:
-        case UploadStatusType.OK.value:
-            message = ""
-        case UploadStatusType.FOUND_INFECTED_FILE.value:
-            message = "An infected file was detected. The file has been deleted."
-        case UploadStatusType.SCAN_ERROR.value:
-            message = "A problem was detected during the file scan. The file has been deleted."
-        case UploadStatusType.FILE_FORMAT_ERROR.value:
-            message = "This file format is not supported."
-        case UploadStatusType.ORIGINAL_FILE_TRANSFER_ERROR.value:
-            message = "File transfer failed."
-        case UploadStatusType.CONVERT_ERROR.value:
-            message = "File conversion failed."
-        case UploadStatusType.CONVERT_FILE_TRANSFER_ERROR.value:
-            message = "File transfer failed."
-        case _:
-            message = "The upload process failed."
-    return message
-
-@mcp.tool()
-async def search_sentence(
-        sentence:str,
-        similarity_threshold:float,
-        headers: dict = CurrentHeaders()
-    ) -> SearchResponseMCP:
-    """This API searches the knowledge base for sentences similar to the specified sentence. The search results return sentences with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes text segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base.
-
-    Args:
-        - sentence: Text you want to search for.
-        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-    Returns:
-        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
-                        
-
-    """
-    try:
-        inputSentenceForSearch = InputSentenceForSearch(sentence=sentence, similarityThreshold=similarity_threshold)
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        transversalState = headers["x_toposoid_transversal_state"]
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchSentence, inputSentenceForSearch, transversalState)
-        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
-        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
-    except Exception as e:
-        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-
-def _call_sync_searchSentence(
-        inputSentenceForSearch: InputSentenceForSearch,
-        transversalState: str) -> dict:
-    
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
-    url = f"http://{host}/searchSentence"
-    with httpx.Client(timeout=timeout) as client:        
-        search_response = client.post(
-            url,
-            json=inputSentenceForSearch.model_dump(),
-            headers=headers
-        )            
-        return search_response
-
-
-@mcp.tool()
-async def search_image(
-    file_path: str,    
-    similarity_threshold:float,  
-    headers: dict = CurrentHeaders()  
-) -> SearchResponseMCP:
-    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
-
-    Args:
-        - file_path: Path of the image file to be uploaded (including the file extension). Please specify the path as a relative path starting from `inbox_images`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
-        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-    
-    Returns:
-        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
-    """    
-    
-    try:
-        try:
-            with open(SHARED_IMAGE_DIR+file_path, "rb") as f:
-                file_bytes: bytes = f.read()            
-        except Exception as e:
-            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-        
-        transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalState)
-        message = get_upload_error_message(uploadResult)
-        if not message == "":
-            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
-        
-        #ファイルの削除
-        Path(SHARED_IMAGE_DIR+file_path).unlink() 
-
-        reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
-        imageReference = ImageReference(reference=reference, x=0,y=0, width=0, height=0)
-        inputImageForSearch = InputImageForSearch(imageReference=imageReference, similarityThreshold=similarity_threshold)        
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchImage, inputImageForSearch, transversalState)
-        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
-        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
-    
-    except Exception as e:
-        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-
-
-def _call_sync_searchImage(
-        inputImageForSearch: InputImageForSearch,
-        transversalState: str) -> dict:
-    
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
-    url = f"http://{host}/searchImage"
-    with httpx.Client(timeout=timeout) as client:        
-        search_response = client.post(
-            url,
-            json=inputImageForSearch.model_dump(),
-            headers=headers
-        )            
-        return search_response
-
-
-
-@mcp.tool()
-async def search_table(
-    file_path: str,
-    sheetname: str,
-    similarity_threshold:float ,
-    headers: dict = CurrentHeaders()
-) -> SearchResponseMCP:
-    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
-
-    Args:
-        - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
-        - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-    
-    Returns:
-        SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
-
-    """    
-
-    try:
-        try:
-            with open(SHARED_TABLE_DIR+file_path, "rb") as f:
-                file_bytes: bytes = f.read()            
-        except Exception as e:
-            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
-        transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalState)
-        message = get_upload_error_message(uploadResult)
-        if not message == "":
-            return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
-
-        #ファイルの削除
-        Path(SHARED_TABLE_DIR+file_path).unlink() 
-
-        reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
-        tableReference = TableReference(reference=reference, sheetNameForExcel=sheetname)
-        inputTableForSearch = InputTableForSearch(tableReference=tableReference, similarityThreshold=similarity_threshold)
-        
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchTable, inputTableForSearch, transversalState)
-        searchResultEdges = SearchResultEdges.model_validate(search_response.json())
-        return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
-    
-    except Exception as e:
-        return SearchResponseMCP(searchResultEdges=[], searchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
-
-
-def _call_sync_searchTable(
-        inputTableForSearch: InputTableForSearch,
-        transversalState: str) -> dict:
-    
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    host = f"{os.environ['TOPOSOID_EASY_SEARCH_WEB_HOST']}:{os.environ['TOPOSOID_EASY_SEARCH_WEB_PORT']}"
-    url = f"http://{host}/searchTable"
-    with httpx.Client(timeout=timeout) as client:        
-        search_response = client.post(
-            url,
-            json=inputTableForSearch.model_dump(),
-            headers=headers
-        )            
-        return search_response
-
-
-#---------------------------------------------------------------------------------------------------
-
-@mcp.tool()
-async def prepare_proposition_for_deduction(
-    sentence_for_deduction_request_mcp:SentenceForDeductionRequestMCP,
-    headers: dict = CurrentHeaders()) -> SentenceForDeductionResponseMCP:
-    """This API breaks down propositions into premises and claims, returning a structured input format derived from text data that is required for logical deduction. You can use `add_feature_for_deduction` to incorporate additional data, such as images or tabular information, into this structure. For `deductionType`, specify `1` for propositions that must be true for the purpose of the inference, and `2` for all others. The former should be set as a `regulation` in the `exec_deduction` API, while the latter should be set as a `hypothesis` in the same API.
-
-    Args:
-        - sentence_for_deduction_request_mcp: Proposition data containing premise and claim sentences and their logical relations. 
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-
-    Returns:
-        The analyzed and structured proposition data for deduction.
-    """    
-
-    try:
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        transversalState = headers["x_toposoid_transversal_state"]
-        #sentenceごとにidをつけてsplitし、SentenceInfoResponseMCPに整える。これをPremiseとClaimで行って、最終的にSentenceForDeductionResponseMCPの形式で返す
-        premiseSentences:List[SentenceInfoResponseMCP]= await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.premiseSentences))
-        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.claimSentences))
-
-        return SentenceForDeductionResponseMCP( 
-            deductionType=sentence_for_deduction_request_mcp.deductionType,
-            premiseSentences = premiseSentences,
-            premiseRelations = sentence_for_deduction_request_mcp.premiseRelations,
-            claimSentences = claimSentences,
-            claimRelations = sentence_for_deduction_request_mcp.claimRelations,
-            deductionStatus = DeductionStatusMCP(status="success", message="")
-        )
-    except Exception as e:
-        return SentenceForDeductionResponseMCP( 
-            deductionType=sentence_for_deduction_request_mcp.deductionType,
-            premiseSentences = sentence_for_deduction_request_mcp.premiseSentences,
-            premiseRelations = sentence_for_deduction_request_mcp.premiseRelations,
-            claimSentences = sentence_for_deduction_request_mcp.claimSentences,
-            claimRelations = sentence_for_deduction_request_mcp.claimRelations,
-            deductionStatus = DeductionStatusMCP(status="failure", message=str(e))
-        )
-
-async def convert_sentence_info(sentenceInfoRequestMCP:SentenceInfoRequestMCP, transversalState) -> SentenceInfoResponseMCP:
-
-    surfaces = await anyio.to_thread.run_sync(_call_sync_split_sentence, sentenceInfoRequestMCP.sentence, transversalState)
-
-    return SentenceInfoResponseMCP(
-        sentenceId = str(uuid.uuid4()),
-        sentence = sentenceInfoRequestMCP.sentence,
-        isNegativeSentence = sentenceInfoRequestMCP.isNegativeSentence,
-        surfaces= surfaces,
-        features = []      
-    )
-
-
-def _call_sync_split_sentence(sentence:str, transversalState:str) -> List[str]:
-    
-    #英語なのか日本語なのかを見分ける必要がある。
-    #detected_language:DetectedLanguage = LangUtils.detectLangage(sentence)
-    single_sentence = SingleSentence(sentence=sentence)        
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    #host = "toposoid-sentence-parser-japanese-web:9001" if detected_language.lang == "ja_JP" else "toposoid-sentence-parser-english-web:9007"
-    host = f"{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_HOST']}:{os.environ['TOPOSOID_KNOWLEDGE_REGISTER_WEB_PORT']}"
-    url = f"http://{host}/split"
-    with httpx.Client(timeout=timeout) as client:        
-        split_response = client.post(
-            url,
-            json=single_sentence.model_dump(),
-            headers=headers
-        )            
-
-    return sorted(split_response.json(), key=lambda x: x['index'])
-
-    
-
-
-@mcp.tool()
-async def add_feature_for_deduction(
-    feature_for_deduction_request_mcp:FeatureForDeductionRequestMCP,
-    headers: dict = CurrentHeaders()) -> SentenceForDeductionResponseMCP:
-    """Add an image or tabular-data feature to prepared deduction data. Before calling this tool, call `prepare_proposition_for_deduction` to create the structured deduction data. A feature can be associated with either an entire sentence or a specific element in its `surfaces` list. This tool adds one feature per call. To add multiple features, call this tool repeatedly, passing the response from the previous call as `sentenceForDeductionResponseMCP`.
-
-    Args:
-        - featureForDeductionRequestMCP: The prepared deduction data and the feature to add. Use a `sentenceId` contained in the prepared deduction data. When associating the feature with an entire sentence, set `isWholeSentence` to `True` and `surfaceIndex` to `-1`. Otherwise, set `isWholeSentence` to `False` and specify the target index in the sentence's `surfaces` list.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-
-    Returns:
-        The updated deduction data containing the added feature and its temporary URL.
-
-    """    
-
-    try:
-        featureInfoRequestMCP = feature_for_deduction_request_mcp.featureInfoRequestMCP
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
-        transversalState = headers["x_toposoid_transversal_state"]
-        #まず、FeatureInfoRequestMCP
-        premiseSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences))    
-        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimSentences))
-
-        
-        return SentenceForDeductionResponseMCP( 
-            deductionType=feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.deductionType,
-            premiseSentences = premiseSentences,
-            premiseRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseRelations,
-            claimSentences = claimSentences,
-            claimRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimRelations,
-            deductionStatus = DeductionStatusMCP(status="success", message="")            
-        )
-        
-        #return featureForDeductionRequestMCP.sentenceForDeductionResponseMCP
-    except Exception as e:
-        return SentenceForDeductionResponseMCP( 
-            deductionType=feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.deductionType,
-            premiseSentences = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences,
-            premiseRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseRelations,
-            claimSentences = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCPclaimSentences,
-            claimRelations = feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimRelations,            
-            deductionStatus = DeductionStatusMCP(status="failure", message=str(e))
-        )
-
-
-async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, featureInfoRequestMCP:FeatureInfoRequestMCP, transversalState:str) -> SentenceInfoResponseMCP:
-    #処理対象以外は、処理しない。
-    if not sentenceInfoResponseMCP.sentenceId == featureInfoRequestMCP.sentenceId: return sentenceInfoResponseMCP
-
-    """
-    FeatureInfoRequestMCPから、FeatureInfoResponseMCPを作成する。
-    """
-
-    #まずファイルをアップロードして、urlを確定させる。
-    try:
-        if featureInfoRequestMCP.featureType == FeatureType.IMAGE.value:
-            filepath = SHARED_IMAGE_DIR+featureInfoRequestMCP.filepath
-        elif featureInfoRequestMCP.featureType == FeatureType.TABLE.value:
-            filepath = SHARED_TABLE_DIR+featureInfoRequestMCP.filepath
-        else:
-            raise Exception("An invalid FeatureType was specified. FeatureType:" + str(featureInfoRequestMCP.featureType))
-        
-        with open(filepath, "rb") as f:
-            file_bytes: bytes = f.read()            
-    except Exception as e:
-        return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))        
-    
-    uploadResult:UploadResult = await upload(Path(filepath).name, file_bytes, featureInfoRequestMCP.featureType, transversalState)
-    message = get_upload_error_message(uploadResult)
-    if not message == "":
-        raise Exception(message)
-
-    feature = FeatureInfoResponseMCP(
-        sentenceId = featureInfoRequestMCP.sentenceId,
-        isWholeSentence = featureInfoRequestMCP.isWholeSentence,
-        surfaceIndex =  featureInfoRequestMCP.surfaceIndex,
-        featureType = featureInfoRequestMCP.featureType,
-        url = uploadResult.url,
-        sheetname = featureInfoRequestMCP.sheetname
-    )
-
-    #TODO:既存のfeatureとバッティングしていないかチェックする。
-    sentenceInfoResponseMCP.features.append(feature)    
-    return sentenceInfoResponseMCP
-
-#---------------------------------------------------------------------------------------------------
-
-
-def convert_relation(sentenceRelationsRequestMCP: SentenceRelationsRequestMCP) -> List[PropositionRelation]:
-    return PropositionRelation(operator=sentenceRelationsRequestMCP.operator,sourceIndex=sentenceRelationsRequestMCP.sourceIndex, destinationIndex=sentenceRelationsRequestMCP.destinationIndex)
-
-
-def convert_image(featureInfoResponseMCP:FeatureInfoResponseMCP, surfaces:List[Dict]) -> KnowledgeForImage | None:
-    if not featureInfoResponseMCP.featureType == FeatureType.IMAGE.value: return None
-
-    surfaces = list(filter(lambda x: x["index"] == featureInfoResponseMCP.surfaceIndex, surfaces))
-    surface = surfaces[0] if len(surfaces) > 0 else ""
-    reference = Reference(
-        url = featureInfoResponseMCP.url, 
-        surface = surface, 
-        surfaceIndex=featureInfoResponseMCP.surfaceIndex, 
-        isWholeSentence=featureInfoResponseMCP.isWholeSentence, 
-        originalUrlOrReference="",
-        metaInformations=[])
-
-    imageReference = ImageReference(
-        reference=reference,
-        x = 0,
-        y = 0,
-        width = 0,
-        height =0
-    )
-    return KnowledgeForImage(id="", imageReference= imageReference)
-    
-def convert_table(featureInfoResponseMCP:FeatureInfoResponseMCP, surfaces:List[Dict]) -> KnowledgeForTable | None:
-    if not featureInfoResponseMCP.featureType == FeatureType.TABLE.value: return None
-
-    surfaces = list(filter(lambda x: x["index"] == featureInfoResponseMCP.surfaceIndex, surfaces))
-    surface = surfaces[0] if len(surfaces) > 0 else ""
-    reference = Reference(
-        url = featureInfoResponseMCP.url, 
-        surface = surface, 
-        surfaceIndex=featureInfoResponseMCP.surfaceIndex, 
-        isWholeSentence=featureInfoResponseMCP.isWholeSentence, 
-        originalUrlOrReference="",
-        metaInformations=[])
-
-    tableReference = TableReference(
-        reference=reference,
-        sheetNameForExcel=featureInfoResponseMCP.sheetname
-    )
-    return KnowledgeForTable(id="", tableReference= tableReference)
-    
-
-def convert_knowledge(sentenceInfoResponseMCP:SentenceInfoResponseMCP) -> List[Knowledge]:
-
-    return Knowledge(
-       sentence=sentenceInfoResponseMCP.sentence,
-       lang="",
-       isNegativeSentence=sentenceInfoResponseMCP.isNegativeSentence,
-       extentInfoJson = "{}",
-       knowledgeForImages=list(filter(lambda x: x is not None, list(map(lambda x: convert_image(x, sentenceInfoResponseMCP.surfaces) , sentenceInfoResponseMCP.features)))),
-       knowledgeForTables=list(filter(lambda x: x is not None, list(map(lambda x: convert_table(x, sentenceInfoResponseMCP.surfaces) , sentenceInfoResponseMCP.features))))
-    )
-
-def convert_matched_feature_info(matchedFeatureInfoList:List[MatchedFeatureInfo]) -> List[MatchedFeatureInfoMCP]:
-    return list(map(lambda x: MatchedFeatureInfoMCP(featureId=x.featureId, featureType=x.featureType, similarity=x.similarity), matchedFeatureInfoList))
-
-def convert_knowledgebase_side_info(knowledgeBaseSideInfoList:List[KnowledgeBaseSideInfo]) -> List[KnowledgeBaseSideInfoMCP]:
-    return list(map(lambda x: KnowledgeBaseSideInfoMCP(propositionId=x.propositionId, sentenceId=x.sentenceId, featureInfoList=convert_matched_feature_info(x.featureInfoList), deductionUnits=x.deductionUnits, isNegativeMeaning=x.isNegativeMeaning), knowledgeBaseSideInfoList))
-
-def convert_analyzed_node(analyzedNode:AnalyzedNode) -> AnalyzedNodeMCP:
-    return AnalyzedNodeMCP(sentence=analyzedNode.sentence, assignment=analyzedNode.assignment, reasons=convert_knowledgebase_side_info(analyzedNode.reasons), status=analyzedNode.status, isNegativeSentence=analyzedNode.isNegativeSentence)
-
-def convert_analyze_edges(analyzedEdges:List[AnalyzedEdge]) -> List[AnalyzedEdgeMCP]:
-    return list(map(lambda x: AnalyzedEdgeMCP(source=convert_analyzed_node(x.source), target=convert_analyzed_node(x.target),value=x.value), analyzedEdges))
-
-
-@mcp.tool()
-async def exec_deduction(
-    regulation:PrepairingKnowledgeTreeMCP, 
-    hypothesis:PrepairingKnowledgeTreeMCP,
-    headers: dict = CurrentHeaders()) -> DeductionResultMCP:
-    """Execute deduction using prepared `regulation` and `hypothesis` data. This API finds a combination that keeps the propositions defined in `regulation` true, while making the propositions defined in `hypothesis` true to the greatest extent possible. In this process, any propositions that align with the registered knowledge are treated as true by default. Before calling this tool, prepare both arguments by calling `prepare_proposition_for_deduction`. If features such as images or tabular data are required, add them by calling `add_feature_for_deduction` before executing the deduction. Furthermore, when converting to an argument type, if the type is `SentenceForDeductionResponseMCP`, use `create_knowledge_leaf` to generate a `PrepairingKnowledgeLeafMCP` object and pass it as the argument. If you are constructing a type by combining multiple `SentenceForDeductionResponseMCP` instances using logical operators, use `combine_knowledge_trees` and pass the resulting `PrepairingKnowledgeTreeMCP` object as the argument.
-    Note: The `regulation` field can be left empty; however, if you do so, please ensure that the data described below is assigned to `regulation`.
-
-        SentenceForDeductionResponseMCP(
-            deductionType=1,
-            premiseSentences=[],
-            premiseRelations=[],
-            claimSentences=[],
-            claimRelations=[],
-            deductionStatus=DeductionStatusMCP(status="", message="")
-         )
-
-    Args:
-        - regulation: Structured proposition data representing the rules, facts, or conditions used as the basis for the deduction.
-        - hypothesis: Structured proposition data representing the hypothesis to be evaluated against the regulation.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-
-    Returns:
-        The deduction result containing the analyzed edges and the processing
-        status. If `deductionStatus.status` is `failure`, refer to
-        `deductionStatus.message` for the error details.
-
-    """    
-
-
-    try:
-        transversalState = headers["x_toposoid_transversal_state"]        
-        regulationTree = convert_preparing_knowledge_tree(regulation)        
-        hypothesisTree = convert_preparing_knowledge_tree(hypothesis)
-        targetProblem = TargetProblem(regulation=regulationTree, hypothesis=hypothesisTree) 
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        #host = "toposoid-component-dispatcher-web:9004"
-        host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-        url = f"http://{host}/analyzeKnowledgeTree"
-        with httpx.Client(timeout=timeout) as client:        
-            deduction_response = client.post(
-                url,
-                json=targetProblem.model_dump(),
-                headers=headers
-            )            
-        if deduction_response.status_code == 200:
-            analyzedEdges = AnalyzedEdges.model_validate(deduction_response.json())
-            return DeductionResultMCP(analyzedEdges=convert_analyze_edges(analyzedEdges.analyzedEdges), deductionStatus=DeductionStatusMCP(status="success", message=""))
-        else:            
-            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str("status_code:" + str(deduction_response.status_code))))    
-    except Exception as e:
-        return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
-
-
-
-@mcp.tool()
-def create_knowledge_leaf(
-    sentenceForDeductionResponseMCP: SentenceForDeductionResponseMCP
-    ) -> PrepairingKnowledgeLeafMCP:
-    """ This supports the data conversion of the `regulation` and `hypothesis` arguments used in `exec_deduction`. While `exec_deduction` requires propositions to be set, the `sentenceForDeductionResponseMCP` object—generated via `add_feature_for_deduction` and `prepare_proposition_for_deduction`—serves as the minimal propositional unit; this can be converted into a `PrepairingKnowledgeLeafMCP` type using `create_knowledge_leaf`. Since the `PrepairingKnowledgeTreeMCP` type is defined as `Union[PrepairingKnowledgeNodeMCP, PrepairingKnowledgeLeafMCP]`, it can be handled as a `PrepairingKnowledgeTreeMCP`. Furthermore, the `PrepairingKnowledgeLeafMCP` objects obtained as output from this function can be combined to form larger propositions. For more details, please refer to `combine_knowledge_trees`.
-
-        Args:
-            - sentenceForDeductionResponseMCP: The object—generated via `add_feature_for_deduction` and `prepare_proposition_for_deduction`—serves as the minimal propositional unit.
-
-        Returns:
-            An object obtained by converting `SentenceForDeductionResponseMCP` into a `PrepairingKnowledgeLeafMCP` type.            
-    """  
-    return PrepairingKnowledgeLeafMCP(leaf=sentenceForDeductionResponseMCP)
-    
-
-@mcp.tool()
-def combine_knowledge_trees(    
-    operator: str,
-    left_tree: PrepairingKnowledgeTreeMCP,
-    right_tree: PrepairingKnowledgeTreeMCP,
-    ) -> PrepairingKnowledgeTreeMCP:    
-    """ This feature supports data transformation for the `regulation` and `hypothesis` arguments used in `exec_deduction`. Since `exec_deduction` requires a proposition to be specified, you can combine two objects—generated via `create_knowledge_leaf` or this function, `combine_knowledge_trees`—using either an AND or an OR operation. By repeating this process, you can construct a more complex proposition to pass as an argument to `exec_deduction`.
-
-        Args:
-            - right_tree: `AND` or `OR`
-            - left_tree: Objects generated via `create_knowledge_leaf` and `combine_knowledge_trees`
-            - right_tree: Objects generated via `create_knowledge_leaf` and `combine_knowledge_trees`
-
-        Returns:
-            A PrepairingKnowledgeTreeMCP object obtained by combining left_tree and right_tree using a logical operator.
-    """  
-
-    return PrepairingKnowledgeNodeMCP(
-        operator=operator,
-        knowledgeLeft=left_tree,
-        knowledgeRight=right_tree,
-    )
-
-
-def convert_sentence_set(
-    source: SentenceForDeductionResponseMCP,
-) -> KnowledgeSentenceSet:
-    return KnowledgeSentenceSet(
-        premiseList=[
-            convert_knowledge(sentence)
-            for sentence in source.premiseSentences
-        ],
-        premiseLogicRelation=[
-            convert_relation(relation)
-            for relation in source.premiseRelations
-        ],
-        claimList=[
-            convert_knowledge(sentence)
-            for sentence in source.claimSentences
-        ],
-        claimLogicRelation=[
-            convert_relation(relation)
-            for relation in source.claimRelations
-        ],
-    )
-
-def convert_preparing_knowledge_tree(
-    tree: PrepairingKnowledgeTreeMCP,
-) -> KnowledgeTree:
-    if isinstance(tree, PrepairingKnowledgeLeafMCP):
-        return KnowledgeLeaf(
-            leaf=convert_sentence_set(tree.leaf)
-        )
-
-    if isinstance(tree, PrepairingKnowledgeNodeMCP):
-        return KnowledgeNode(
-            operator=tree.operator,
-            knowledgeLeft=convert_preparing_knowledge_tree(
-                tree.knowledgeLeft
-            ),
-            knowledgeRight=convert_preparing_knowledge_tree(
-                tree.knowledgeRight
-            ),
-        )
-
-    raise TypeError(
-        f"Unsupported preparing knowledge tree type: {type(tree)!r}"
-    )
-
-def reconvert_matched_feature_info(matchedFeatureInfoList:List[MatchedFeatureInfoMCP]) -> List[MatchedFeatureInfo]:
-    return list(map(lambda x: MatchedFeatureInfo(featureId=x.featureId, featureType=x.featureType, similarity=x.similarity), matchedFeatureInfoList))
-
-def reconvert_knowledgebase_side_info(knowledgeBaseSideInfoList:List[KnowledgeBaseSideInfoMCP]) -> List[KnowledgeBaseSideInfo]:
-    return list(map(lambda x: KnowledgeBaseSideInfo(propositionId=x.propositionId, sentenceId=x.sentenceId, featureInfoList=reconvert_matched_feature_info(x.featureInfoList), deductionUnits=x.deductionUnits, isNegativeMeaning=x.isNegativeMeaning), knowledgeBaseSideInfoList))
-
-def convert_evidences(evidences:List[Evidence]) -> List[EvidenceMCP]:
-    return list(map(lambda x: Evidence(documentId=x.documentId, filename=x.filename, sentences=x.sentences, images=x.images, tables=x.tables), evidences))
-
-
-@mcp.tool()
-def get_evidence_sentences_and_neighborhood(
-    knowledgeBaseSideInfoMCPList:List[KnowledgeBaseSideInfoMCP], 
-    headers: dict = CurrentHeaders()) -> List[EvidenceMCP]:
-    """
-    """
-
-    knowledgeBaseSideInfoList = reconvert_knowledgebase_side_info(knowledgeBaseSideInfoMCPList)    
-    transversalState = headers["x_toposoid_transversal_state"]        
-    host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
-    json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
-    with httpx.Client(timeout=timeout) as client:        
-        response = client.post(
-            url,
-            json=json_dict,
-            headers=headers
-        )      
-
-    adapter = TypeAdapter(list[Evidence])
-    evidences: list[Evidence] = adapter.validate_python(response.json())      
-
-    return convert_evidences(evidences)
-
-
-"""
-@mcp.tool()
-def get_final_json(tree_id: str) -> str:
-    
-    #3. 指定したIDのTreeの最終的なJSON構造（Scala APIにそのまま投げられる形）を返します。
-    
-    if tree_id not in TREE_CACHE:
-        return "エラー: 指定された ID が見つかりません。"
-    
-    tree_data = TREE_CACHE[tree_id]
-    # PydanticモデルをJSON文字列に変換 (Scala側がtypeフィールドを嫌う場合は、exclude_none等で調整してください)
-    return tree_data.model_dump_json(indent=2)
-"""
-
-"""
-@mcp.tool()
-async def exec_deduction(
-    regulation:SentenceForDeductionResponseMCP, 
-    hypothesis:SentenceForDeductionResponseMCP,
-    headers: dict = CurrentHeaders()) -> DeductionResultMCP:
-    Execute deduction using prepared `regulation` and `hypothesis` data. This API finds a combination that keeps the propositions defined in `regulation` true, while making the propositions defined in `hypothesis` true to the greatest extent possible. In this process, any propositions that align with the registered knowledge are treated as true by default. Before calling this tool, prepare both arguments by calling `prepare_proposition_for_deduction`. If features such as images or tabular data are required, add them by calling `add_feature_for_deduction` before executing the deduction. 
-    
-    Args:
-        - regulation: Structured proposition data representing the rules, facts, or conditions used as the basis for the deduction.
-        - hypothesis: Structured proposition data representing the hypothesis to be evaluated against the regulation.
-        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
-
-    Returns:
-        The deduction result containing the analyzed edges and the processing
-        status. If `deductionStatus.status` is `failure`, refer to
-        `deductionStatus.message` for the error details.
-    
-    try:
-        transversalState = headers["x_toposoid_transversal_state"]
-        if not regulation.deductionType == 1: 
-            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message="The `deductionType` in `regulation` is not 1."))
-
-        if not hypothesis.deductionType == 2: 
-            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message="The `deductionType` in `hypothesis` is not 2."))
-
-        regulationKnowledgeSentenceSet =KnowledgeSentenceSet(
-            premiseList = list(map(lambda x: convert_knowledge(x), regulation.premiseSentences)),
-            premiseLogicRelation =list(map(lambda x: convert_relation(x), regulation.premiseRelations)), 
-            claimList = list(map(lambda x: convert_knowledge(x), regulation.claimSentences)), 
-            claimLogicRelation=list(map(lambda x: convert_relation(x), regulation.claimRelations)), 
-        )
-        
-        hypothesisKnowledgeSentenceSet =KnowledgeSentenceSet(
-            premiseList = list(map(lambda x: convert_knowledge(x), hypothesis.premiseSentences)),
-            premiseLogicRelation =list(map(lambda x: convert_relation(x), hypothesis.premiseRelations)), 
-            claimList = list(map(lambda x: convert_knowledge(x), hypothesis.claimSentences)), 
-            claimLogicRelation=list(map(lambda x: convert_relation(x), hypothesis.claimRelations)), 
-        )
-
-        regulationTree = KnowledgeTree(KnowledgeLeaf(leaf=regulationKnowledgeSentenceSet))
-        hypothesisTree = KnowledgeTree(KnowledgeLeaf(leaf=hypothesisKnowledgeSentenceSet))
-
-        targetProblem = TargetProblem(regulation=regulationTree, hypothesis=hypothesisTree) 
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        #host = "toposoid-component-dispatcher-web:9004"
-        host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-        url = f"http://{host}/analyzeKnowledgeTree"
-        with httpx.Client(timeout=timeout) as client:        
-            deduction_response = client.post(
-                url,
-                json=targetProblem.model_dump(),
-                headers=headers
-            )            
-
-        return DeductionResultMCP(analyzedEdges=AnalyzedEdges.model_validate(deduction_response.json()).analyzedEdges, deductionStatus=DeductionStatusMCP(status="success", message=""))
-    except Exception as e:
-        return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
-"""        
