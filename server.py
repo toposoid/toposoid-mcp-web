@@ -287,7 +287,7 @@ async def prepare_proposition_for_deduction(
         #sentenceごとにidをつけてsplitし、SentenceInfoResponseMCPに整える。これをPremiseとClaimで行って、最終的にSentenceForDeductionResponseMCPの形式で返す
         premiseSentences:List[SentenceInfoResponseMCP]= await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.premiseSentences))
         claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.claimSentences))
-
+        LOG.info("[MCP] prepare_proposition_for_deduction is successful.", transversalState)
         return SentenceForDeductionResponseMCP( 
             deductionType=sentence_for_deduction_request_mcp.deductionType,
             premiseSentences = premiseSentences,
@@ -364,7 +364,7 @@ async def add_feature_for_deduction(
         premiseSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences))    
         claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimSentences))
 
-        
+        LOG.info("[MCP] add_feature_for_deduction is successful.", transversalState)
         return SentenceForDeductionResponseMCP( 
             deductionType=feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.deductionType,
             premiseSentences = premiseSentences,
@@ -549,9 +549,11 @@ async def exec_deduction(
             )            
         if deduction_response.status_code == 200:
             analyzedEdges = AnalyzedEdges.model_validate(deduction_response.json())
+            LOG.info("[MCP] exec_deduction is successful.", transversalState)
             return DeductionResultMCP(analyzedEdges=convert_analyze_edges(analyzedEdges.analyzedEdges), deductionStatus=DeductionStatusMCP(status="success", message=""))
-        else:            
-            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str("status_code:" + str(deduction_response.status_code))))    
+        else:   
+            LOG.error(str("status_code:") + str(deduction_response.status_code), transversalState)         
+            return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str("status_code:") + str(deduction_response.status_code)))    
     except Exception as e:
         LOG.error(traceback.format_exc(), transversalState)
         return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
@@ -656,27 +658,39 @@ def convert_evidences(evidences:List[Evidence]) -> List[EvidenceMCP]:
 def get_evidence_sentences_and_neighborhood(
     knowledgeBaseSideInfoMCPList:List[KnowledgeBaseSideInfoMCP], 
     headers: dict = CurrentHeaders()) -> List[EvidenceMCP]:
-    """
-    """
+    """If the result of the inference performed by `exec_deduction` is a proposition that is consistent with the knowledge base, this function can be used to retrieve the details of the matching data.
 
-    knowledgeBaseSideInfoList = reconvert_knowledgebase_side_info(knowledgeBaseSideInfoMCPList)    
-    transversalState = headers["x_toposoid_transversal_state"]        
-    host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-    headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
-    url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
-    json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
-    with httpx.Client(timeout=timeout) as client:        
-        response = client.post(
-            url,
-            json=json_dict,
-            headers=headers
-        )      
+    Args:
+        - knowledgeBaseSideInfoMCPList: The contents of the `reasons` field within the `AnalyzedNodeMCP` object, which is included in the response from `exec_deduction`.
+        - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
 
-    adapter = TypeAdapter(list[Evidence])
-    evidences: list[Evidence] = adapter.validate_python(response.json())      
+    Returns:
+        The updated deduction data containing the added feature and its temporary URL.
 
-    return convert_evidences(evidences)
+    """    
 
+    try:
+        knowledgeBaseSideInfoList = reconvert_knowledgebase_side_info(knowledgeBaseSideInfoMCPList)    
+        transversalState = headers["x_toposoid_transversal_state"]        
+        host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
+        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+        url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
+        json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
+        with httpx.Client(timeout=timeout) as client:        
+            response = client.post(
+                url,
+                json=json_dict,
+                headers=headers
+            )      
+
+        adapter = TypeAdapter(list[Evidence])
+        evidences: list[Evidence] = adapter.validate_python(response.json())      
+        LOG.info("[MCP] get_evidence_sentences_and_neighborhood is successful.", transversalState)
+        return convert_evidences(evidences)
+    except Exception as e:
+        LOG.error(traceback.format_exc(), transversalState)
+        return DeductionResultMCP(analyzedEdges=[], deductionStatus=DeductionStatusMCP(status="failure", message=str(e)))
+ 
 
 """
 @mcp.tool()
