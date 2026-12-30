@@ -2,6 +2,8 @@
 
 An MCP (Model Context Protocol) server that lets AI assistants search and reason over a [Toposoid](https://github.com/toposoid/toposoid) knowledge base.
 
+[![Test And Build](https://github.com/toposoid/toposoid-mcp-web/actions/workflows/action-main.yml/badge.svg)](https://github.com/toposoid/toposoid-mcp-web/actions/workflows/action-main.yml)
+
 ## Overview
 
 Toposoid is an open-source knowledge base construction platform. It treats every piece of knowledge as a **proposition**: sentences (Japanese and English) are split by predicate-argument structure analysis into *knowledge nodes*, and their relationships are stored as a knowledge graph. Images and tabular data can be linked to whole sentences or to individual knowledge nodes.
