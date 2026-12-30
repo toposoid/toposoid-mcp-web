@@ -39,15 +39,15 @@ Toposoid treats propositions that match registered knowledge as true, keeps ever
 Deduction also works with an **empty knowledge base**. In that case it acts as a logic solver, which is useful for finding conflicting requirements, inconsistent reports, or the assumptions that break a plan.
 
 ## Requirements
-
+- Docker version 29.4.x, or later
+- docker-compose version 5.1.x
 - Toposoid Community Edition running with Docker Compose (see the [Toposoid README](https://github.com/toposoid/toposoid) for hardware requirements)
 - An MCP client that supports HTTP transport, or Node.js (for the `mcp-remote` bridge)
 
 ## Setup
 
 ### 1. Start Toposoid
-
-In the Toposoid home directory (the folder that contains `docker-compose.yml`):
+Please obtain the `docker-compose.yml` file from the location below. The parent folder where this file is placed will serve as your workspace; therefore, please set this parent folder as the working directory for the AI ​​tool you are using.
 
 ```bash
 docker compose up
