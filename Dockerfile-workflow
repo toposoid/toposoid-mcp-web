@@ -21,7 +21,7 @@ RUN apt-get update && apt-get upgrade -y \
 && uv sync \
 && uv add git+https://github.com/toposoid/toposoid-python-lib.git@${TARGET_BRANCH}#egg=ToposoidCommon \
 && mkdir -p /tmp/share \
-&& mkdir -p /tmp/inbox/images \
-&& mkdir -p /tmp/inbox/tables
+&& mkdir -p /tmp/inbox/images/used \
+&& mkdir -p /tmp/inbox/tables/used
 
 

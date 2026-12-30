@@ -16,6 +16,7 @@ import json
 from middleware import ApiTokenMiddleware
 from pathlib import Path
 import traceback
+from datetime import datetime
 import ToposoidCommon as tc
 LOG = tc.LogUtils(__name__)
 from model import (
@@ -104,11 +105,11 @@ async def search_sentence(
                         
 
     """
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))
     try:
         inputSentenceForSearch = InputSentenceForSearch(sentence=sentence, similarityThreshold=similarity_threshold)
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        transversalState = headers["x_toposoid_transversal_state"]
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchSentence, inputSentenceForSearch, transversalState)
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchSentence, inputSentenceForSearch, transversalStateStr)
         searchResultEdges = SearchResultEdges.model_validate(search_response.json())
         LOG.info("[MCP]Text search successful.", transversalState)
         return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
@@ -132,6 +133,17 @@ def _call_sync_searchSentence(
         return search_response
 
 
+def move_to_used(p: Path) -> Path:
+    if SHARED_IMAGE_DIR in str(p.absolute):
+        dest = SHARED_IMAGE_DIR + "used/" + f"{datetime.now():%Y%m%d-%H%M%S}_{p.name}"    
+    elif SHARED_TABLE_DIR in str(p.absolute):
+        dest = SHARED_TABLE_DIR + "used/" + f"{datetime.now():%Y%m%d-%H%M%S}_{p.name}"    
+    else:
+        raise Exception("An unexpected file path was specified.")
+    p.rename(dest)  # 同じマウントの中なので rename で移せる
+    return dest
+
+
 @mcp.tool()
 async def search_image(
     file_path: str,    
@@ -148,7 +160,8 @@ async def search_image(
     Returns:
         SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
     """    
-    
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))
     try:
         try:
             with open(SHARED_IMAGE_DIR+file_path, "rb") as f:
@@ -157,20 +170,22 @@ async def search_image(
             LOG.error(traceback.format_exc(), transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
         
-        transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalState)
+        
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalStateStr)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             LOG.error(message, transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
         
         #ファイルの削除
-        Path(SHARED_IMAGE_DIR+file_path).unlink() 
+        #Path(SHARED_IMAGE_DIR+file_path).unlink() 
+        #ファイルの移動に変更
+        move_to_used(Path(SHARED_IMAGE_DIR+file_path))
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         imageReference = ImageReference(reference=reference, x=0,y=0, width=0, height=0)
         inputImageForSearch = InputImageForSearch(imageReference=imageReference, similarityThreshold=similarity_threshold)        
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchImage, inputImageForSearch, transversalState)
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchImage, inputImageForSearch, transversalStateStr)
         searchResultEdges = SearchResultEdges.model_validate(search_response.json())
         LOG.info("[MCP]Image search successful.", transversalState)
         return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
@@ -215,7 +230,8 @@ async def search_table(
         SearchResponseMCP: A structured response containing the analyzed edges (relationships between sentences) and the search status.
 
     """    
-
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))
     try:
         try:
             with open(SHARED_TABLE_DIR+file_path, "rb") as f:
@@ -224,22 +240,22 @@ async def search_table(
             LOG.error(traceback.format_exc(), transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
 
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
-        transversalState = headers["x_toposoid_transversal_state"]
-        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalState)
+        uploadResult:UploadResult = await upload(Path(SHARED_TABLE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalStateStr)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             LOG.error(message, transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=message))
 
         #ファイルの削除
-        Path(SHARED_TABLE_DIR+file_path).unlink() 
+        #Path(SHARED_TABLE_DIR+file_path).unlink() 
+        #ファイルの移動に変更
+        move_to_used(Path(SHARED_TABLE_DIR+file_path))
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         tableReference = TableReference(reference=reference, sheetNameForExcel=sheetname)
         inputTableForSearch = InputTableForSearch(tableReference=tableReference, similarityThreshold=similarity_threshold)
         
-        search_response = await anyio.to_thread.run_sync(_call_sync_searchTable, inputTableForSearch, transversalState)
+        search_response = await anyio.to_thread.run_sync(_call_sync_searchTable, inputTableForSearch, transversalStateStr)
         searchResultEdges = SearchResultEdges.model_validate(search_response.json())
         LOG.info("[MCP]Table search successful.", transversalState)
         return SearchResponseMCP(searchResultEdges=searchResultEdges, searchStatusMCP=SearchStatusMCP(status="success", message=""))
@@ -280,13 +296,14 @@ async def prepare_proposition_for_deduction(
     Returns:
         The analyzed and structured proposition data for deduction.
     """    
-
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))    
     try:
         #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
-        transversalState = headers["x_toposoid_transversal_state"]
+        
         #sentenceごとにidをつけてsplitし、SentenceInfoResponseMCPに整える。これをPremiseとClaimで行って、最終的にSentenceForDeductionResponseMCPの形式で返す
-        premiseSentences:List[SentenceInfoResponseMCP]= await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.premiseSentences))
-        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(convert_sentence_info(x, transversalState) for x in sentence_for_deduction_request_mcp.claimSentences))
+        premiseSentences:List[SentenceInfoResponseMCP]= await asyncio.gather(*(convert_sentence_info(x, transversalStateStr) for x in sentence_for_deduction_request_mcp.premiseSentences))
+        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(convert_sentence_info(x, transversalStateStr) for x in sentence_for_deduction_request_mcp.claimSentences))
         LOG.info("[MCP] prepare_proposition_for_deduction is successful.", transversalState)
         return SentenceForDeductionResponseMCP( 
             deductionType=sentence_for_deduction_request_mcp.deductionType,
@@ -355,14 +372,13 @@ async def add_feature_for_deduction(
         The updated deduction data containing the added feature and its temporary URL.
 
     """    
-
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))    
     try:
-        featureInfoRequestMCP = feature_for_deduction_request_mcp.featureInfoRequestMCP
-        #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json()
-        transversalState = headers["x_toposoid_transversal_state"]
+        featureInfoRequestMCP = feature_for_deduction_request_mcp.featureInfoRequestMCP        
         #まず、FeatureInfoRequestMCP
-        premiseSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences))    
-        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalState) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimSentences))
+        premiseSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalStateStr) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.premiseSentences))    
+        claimSentences:List[SentenceInfoResponseMCP] = await asyncio.gather(*(add_feature_info(x, featureInfoRequestMCP, transversalStateStr) for x in feature_for_deduction_request_mcp.sentenceForDeductionResponseMCP.claimSentences))
 
         LOG.info("[MCP] add_feature_for_deduction is successful.", transversalState)
         return SentenceForDeductionResponseMCP( 
@@ -387,7 +403,7 @@ async def add_feature_for_deduction(
         )
 
 
-async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, featureInfoRequestMCP:FeatureInfoRequestMCP, transversalState:str) -> SentenceInfoResponseMCP:
+async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, featureInfoRequestMCP:FeatureInfoRequestMCP, transversalStateStr:str) -> SentenceInfoResponseMCP:
     #処理対象以外は、処理しない。
     if not sentenceInfoResponseMCP.sentenceId == featureInfoRequestMCP.sentenceId: return sentenceInfoResponseMCP
 
@@ -407,10 +423,10 @@ async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, feat
         with open(filepath, "rb") as f:
             file_bytes: bytes = f.read()            
     except Exception as e:
-        LOG.error(traceback.format_exc(), transversalState)
+        LOG.error(traceback.format_exc(), TransversalState.parse_raw(transversalStateStr.replace("'", "\"")))
         return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))        
     
-    uploadResult:UploadResult = await upload(Path(filepath).name, file_bytes, featureInfoRequestMCP.featureType, transversalState)
+    uploadResult:UploadResult = await upload(Path(filepath).name, file_bytes, featureInfoRequestMCP.featureType, transversalStateStr)
     message = get_upload_error_message(uploadResult)
     if not message == "":
         raise Exception(message)
@@ -530,16 +546,17 @@ async def exec_deduction(
 
     """    
 
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))    
 
     try:
-        transversalState = headers["x_toposoid_transversal_state"]        
         regulationTree = convert_preparing_knowledge_tree(regulation)        
         hypothesisTree = convert_preparing_knowledge_tree(hypothesis)
         targetProblem = TargetProblem(regulation=regulationTree, hypothesis=hypothesisTree) 
         #transversalState = TransversalState(userId="oss-user", username="guest", roleId=0, csrfToken="").model_dump_json() 
         #host = "toposoid-component-dispatcher-web:9004"
         host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalStateStr}
         url = f"http://{host}/analyzeKnowledgeTree"
         with httpx.Client(timeout=timeout) as client:        
             deduction_response = client.post(
@@ -668,12 +685,13 @@ def get_evidence_sentences_and_neighborhood(
         The updated deduction data containing the added feature and its temporary URL.
 
     """    
+    transversalStateStr = headers["x_toposoid_transversal_state"]
+    transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))    
 
     try:
         knowledgeBaseSideInfoList = reconvert_knowledgebase_side_info(knowledgeBaseSideInfoMCPList)    
-        transversalState = headers["x_toposoid_transversal_state"]        
         host = f"{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_HOST']}:{os.environ['TOPOSOID_COMPONENT_DISPATCHER_WEB_PORT']}"
-        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalState}
+        headers = {"Content-Type": "application/json", "X_TOPOSOID_TRANSVERSAL_STATE": transversalStateStr}
         url = f"http://{host}/getEvidenceSentenceAndNeighborhood"
         json_dict = [knowledgeBaseSideInfo.model_dump() for knowledgeBaseSideInfo in knowledgeBaseSideInfoList]
         with httpx.Client(timeout=timeout) as client:        
