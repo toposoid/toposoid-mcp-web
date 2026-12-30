@@ -150,7 +150,7 @@ async def search_image(
     similarity_threshold:float,  
     headers: dict = CurrentHeaders()  
 ) -> SearchResponseMCP:
-    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
+    """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during the search process, it is automatically moved to the `used` directory.
 
     Args:
         - file_path: Path of the image file to be uploaded (including the file extension). Please specify the path as a relative path starting from `inbox_images`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
@@ -219,7 +219,7 @@ async def search_table(
     similarity_threshold:float ,
     headers: dict = CurrentHeaders()
 ) -> SearchResponseMCP:
-    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during a search, it is automatically deleted.
+    """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during the search process, it is automatically moved to the `used` directory.
 
     Args:
         - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
