@@ -55,8 +55,8 @@ Please obtain the `docker-compose.yml` file from the following location:
 https://github.com/toposoid/toposoid
 The `ai_workspace` folder, located in the same directory as this file, serves as the workspace. Therefore, please configure this `ai_workspace` folder as the working directory for the AI ​​tools you intend to use.
 
-[!WARNING]
-**For security reasons, do not set any folder located above `ai_workspace` (i.e., any parent directory) as the AI ​​working directory.**
+> [!WARNING]
+> **For security reasons, do not set any folder located above `ai_workspace` (i.e., any parent directory) as the AI ​​working directory.**
 
 ```bash
 docker compose up -d
