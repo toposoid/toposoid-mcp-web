@@ -178,7 +178,7 @@ async def test_image_search_tool_integration(mcp_server):
         result = await client.call_tool(
             "search_image", 
             arguments={
-                "file_path": Path(real_file_path).name,
+                "filename": Path(real_file_path).name,
                 "similarity_threshold": 0.85
             }
         )
@@ -203,7 +203,7 @@ async def test_table_search_tool_integration(mcp_server):
         result = await client.call_tool(
             "search_table", 
             arguments={
-                "file_path": Path(real_file_path).name,
+                "filename": Path(real_file_path).name,
                 "sheetname": "",
                 "similarity_threshold": 0.9
             }

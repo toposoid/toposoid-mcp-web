@@ -135,8 +135,10 @@ def _call_sync_searchSentence(
 
 def move_to_used(p: Path) -> Path:
     if SHARED_IMAGE_DIR in str(p.absolute):
+        os.makedirs(SHARED_IMAGE_DIR + "used", exist_ok=True)
         dest = SHARED_IMAGE_DIR + "used/" + f"{datetime.now():%Y%m%d-%H%M%S}_{p.name}"    
     elif SHARED_TABLE_DIR in str(p.absolute):
+        os.makedirs(SHARED_TABLE_DIR + "used", exist_ok=True)
         dest = SHARED_TABLE_DIR + "used/" + f"{datetime.now():%Y%m%d-%H%M%S}_{p.name}"    
     else:
         raise Exception("An unexpected file path was specified.")
@@ -146,14 +148,14 @@ def move_to_used(p: Path) -> Path:
 
 @mcp.tool()
 async def search_image(
-    file_path: str,    
+    filename: str,    
     similarity_threshold:float,  
     headers: dict = CurrentHeaders()  
 ) -> SearchResponseMCP:
     """This API searches the knowledge base for images similar to the specified image. The search results return images with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during the search process, it is automatically moved to the `used` directory.
 
     Args:
-        - file_path: Path of the image file to be uploaded (including the file extension). Please specify the path as a relative path starting from `inbox_images`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
+        - filename: The name of the image file to be uploaded (including the file extension). You may also specify a relative path, starting from the `inbox_images` directory located directly within the working folder (`toposoid/ai_workspace`). Once processing is successfully completed, the file will be automatically moved to the `used` directory.
         - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
         - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
     
@@ -164,14 +166,14 @@ async def search_image(
     transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))
     try:
         try:
-            with open(SHARED_IMAGE_DIR+file_path, "rb") as f:
+            with open(SHARED_IMAGE_DIR+filename, "rb") as f:
                 file_bytes: bytes = f.read()            
         except Exception as e:
             LOG.error(traceback.format_exc(), transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
         
         
-        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+file_path).name, file_bytes, FeatureType.IMAGE.value, transversalStateStr)
+        uploadResult:UploadResult = await upload(Path(SHARED_IMAGE_DIR+filename).name, file_bytes, FeatureType.IMAGE.value, transversalStateStr)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             LOG.error(message, transversalState)
@@ -180,7 +182,7 @@ async def search_image(
         #ファイルの削除
         #Path(SHARED_IMAGE_DIR+file_path).unlink() 
         #ファイルの移動に変更
-        move_to_used(Path(SHARED_IMAGE_DIR+file_path))
+        move_to_used(Path(SHARED_IMAGE_DIR+filename))
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         imageReference = ImageReference(reference=reference, x=0,y=0, width=0, height=0)
@@ -214,7 +216,7 @@ def _call_sync_searchImage(
 
 @mcp.tool()
 async def search_table(
-    file_path: str,
+    filename: str,
     sheetname: str,
     similarity_threshold:float ,
     headers: dict = CurrentHeaders()
@@ -222,7 +224,7 @@ async def search_table(
     """This API searches the knowledge base for tabular datas similar to the specified tabular data(csv, tsv, xlsx, xls). The search results return tabular data with a similarity score equal to or greater than the value specified by `similarity_threshold`. Search results are output as a `SearchResponseMCP`—a structure in a graph-data format—which includes image segments meeting or exceeding a specified similarity threshold, along with any related text, images, or tabular data linked to those segments within the knowledge base. Once a file has been successfully processed during the search process, it is automatically moved to the `used` directory.
 
     Args:
-        - file_name: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. Please specify the path as a relative path starting from `inbox_tables`, which is located directly under the working folder (typically `toposoid`). The file is automatically deleted once it has been successfully processed.
+        - filename: The name (including the file extension) of the tabular file (CSV, TSV, XLSX, or XLS) to be uploaded. You may also specify a relative path, starting from the `inbox_images` directory located directly within the working folder (`toposoid/ai_workspace`). Once processing is successfully completed, the file will be automatically moved to the `used` directory.
         - similarity_threshold: Similarity threshold. Values equal to or greater than the specified value (0 to 1) are included in the search.
         - headers: Request header information. This is automatically injected by the system, so the AI MUST NOT provide this argument.
     
@@ -234,13 +236,13 @@ async def search_table(
     transversalState = TransversalState.parse_raw(transversalStateStr.replace("'", "\""))
     try:
         try:
-            with open(SHARED_TABLE_DIR+file_path, "rb") as f:
+            with open(SHARED_TABLE_DIR+filename, "rb") as f:
                 file_bytes: bytes = f.read()            
         except Exception as e:
             LOG.error(traceback.format_exc(), transversalState)
             return SearchResponseMCP(searchResultEdges=[], usearchStatusMCP=SearchStatusMCP(status="failure", message=str(e)))
 
-        uploadResult:UploadResult = await upload(Path(SHARED_TABLE_DIR+file_path).name, file_bytes, FeatureType.TABLE.value, transversalStateStr)
+        uploadResult:UploadResult = await upload(Path(SHARED_TABLE_DIR+filename).name, file_bytes, FeatureType.TABLE.value, transversalStateStr)
         message = get_upload_error_message(uploadResult)
         if not message == "":
             LOG.error(message, transversalState)
@@ -249,7 +251,7 @@ async def search_table(
         #ファイルの削除
         #Path(SHARED_TABLE_DIR+file_path).unlink() 
         #ファイルの移動に変更
-        move_to_used(Path(SHARED_TABLE_DIR+file_path))
+        move_to_used(Path(SHARED_TABLE_DIR+filename))
 
         reference = Reference(url=uploadResult.url, surface="", surfaceIndex=-1, isWholeSentence=True, originalUrlOrReference="", metaInformations=[])
         tableReference = TableReference(reference=reference, sheetNameForExcel=sheetname)
@@ -430,6 +432,8 @@ async def add_feature_info(sentenceInfoResponseMCP:SentenceInfoResponseMCP, feat
     message = get_upload_error_message(uploadResult)
     if not message == "":
         raise Exception(message)
+
+    move_to_used(Path(filepath))
 
     feature = FeatureInfoResponseMCP(
         sentenceId = featureInfoRequestMCP.sentenceId,
